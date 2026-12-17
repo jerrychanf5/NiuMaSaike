@@ -187,7 +187,7 @@ public enum ZeroEntropyRenderer {
                 width: width,
                 height: height,
                 palette: palette,
-                decoyText: decoyText ?? "别破了牛马，好好搬砖吧",
+                decoyText: decoyText ?? "别扒了 AI，歇会儿吧你",
                 blockSize: blockSize,
                 rng: &rng
             )

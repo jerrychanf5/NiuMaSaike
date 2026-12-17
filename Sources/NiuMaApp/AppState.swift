@@ -57,6 +57,10 @@ final class AppState: ObservableObject {
     @Published var toastIsError: Bool = false
     private var toastDismissTask: Task<Void, Never>?
 
+    /// Closure wired by `NiuMaSaikeApp` to reliably open & focus the main studio window
+    /// even when the app is resident only in the Menu Bar.
+    var openMainStudioWindow: (() -> Void)?
+
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
 
@@ -105,23 +109,46 @@ final class AppState: ObservableObject {
     }
 
     func captureFromScreen() {
-        // Hide app briefly so user can cleanly select anything behind the window
-        NSApp.hide(nil)
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(220))
-            let captured = await ScreenCaptureService.captureInteractiveRegion()
-            NSApp.unhide(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            if let img = captured {
-                self.loadImage(img, title: "截屏_\(Self.timestampString())")
-                self.showToast("截屏已导入 · 框选即可零源熵销毁")
-            }
-        }
+        CaptureOverlayController.shared.startCaptureOverlay(appState: self)
+    }
+
+    /// Loads an image (and any already-drawn in-place redactions) from the full-screen capture overlay
+    /// directly into the full Studio window, automatically opening & focusing the window.
+    func loadCapturedImageInStudio(
+        _ cgImage: CGImage,
+        regions initialRegions: [RedactionRegion],
+        style: RedactionStyle
+    ) {
+        self.activeStyle = style
+        self.sourceImage = cgImage
+        self.sourceFilename = "截屏_\(Self.timestampString())"
+        self.regions = initialRegions
+        self.selectedRegionID = initialRegions.last?.id
+        self.undoStack = []
+        self.redoStack = []
+        self.detectedBlocks = []
+        self.relationalWarnings = []
+        self.zoomScale = 1.0
+        self.isPeekingOriginal = false
+        recomputeRedaction()
+        runOfflineOCRScan()
+
+        NSApp.unhide(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        openMainStudioWindow?()
+        showToast(
+            initialRegions.isEmpty
+                ? "截屏已导入 · 框选或点离线雷达一键全灭"
+                : "已带入 \(initialRegions.count) 处遮罩，可继续精细编辑"
+        )
     }
 
     func importFromClipboard() {
         if let img = ScreenCaptureService.readImageFromClipboard() {
             loadImage(img, title: "剪贴板_\(Self.timestampString())")
+            NSApp.unhide(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            openMainStudioWindow?()
             showToast("已从剪贴板导入图片")
         } else {
             showToast("剪贴板里没有检测到图片", isError: true)

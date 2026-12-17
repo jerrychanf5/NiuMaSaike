@@ -15,16 +15,16 @@ struct NiuMaSaikeApp: App {
             MainEditorView(state: appState)
                 .onAppear {
                     configureAppAppearance()
+                    wireAppCallbacksAndHotKey()
                 }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("区域截屏打码") {
+                Button("全局原位截屏打码") {
                     appState.captureFromScreen()
                 }
-                .keyboardShortcut("4", modifiers: [.command, .shift])
 
                 Button("打开本地图片…") {
                     appState.openImagePanel()
@@ -84,13 +84,29 @@ struct NiuMaSaikeApp: App {
         // Persistent macOS Menu Bar Resident Entry
         MenuBarExtra {
             MenuBarPopoverView(state: appState) {
+                NSApp.unhide(nil)
                 NSApp.activate(ignoringOtherApps: true)
                 openWindow(id: "main-studio")
+            }
+            .onAppear {
+                wireAppCallbacksAndHotKey()
             }
         } label: {
             Label("牛马赛克", systemImage: "shield.lefthalf.filled")
         }
         .menuBarExtraStyle(.window)
+    }
+
+    private func wireAppCallbacksAndHotKey() {
+        let state = appState
+        state.openMainStudioWindow = {
+            NSApp.unhide(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: "main-studio")
+        }
+        GlobalHotKeyManager.shared.registerCaptureHotKey {
+            state.captureFromScreen()
+        }
     }
 
     private func configureAppAppearance() {

@@ -4,6 +4,7 @@ import AppKit
 /// Harmonized Celadon Studio & Persimmon Seal Menu Bar Popover.
 struct MenuBarPopoverView: View {
     @ObservedObject var state: AppState
+    @ObservedObject private var hotKeyManager = GlobalHotKeyManager.shared
     let onOpenMainWindow: () -> Void
 
     var body: some View {
@@ -30,17 +31,17 @@ struct MenuBarPopoverView: View {
 
             VStack(spacing: 7) {
                 Button {
-                    onOpenMainWindow()
+                    // Launch seamless full-screen in-place overlay directly without flashing main window
                     state.captureFromScreen()
                 } label: {
                     HStack {
                         NiuMaIcon(kind: .captureCrop, size: 15, primary: NiuMaTheme.elevatedSurface, accent: NiuMaTheme.alertButtonFill)
-                        Text("咔嚓截屏并打码")
+                        Text("咔嚓截屏并原位打码")
                             .font(.system(size: 13, weight: .semibold, design: .rounded))
                         Spacer()
-                        Text("⌘⇧4")
+                        Text(hotKeyManager.displayShortcut)
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .opacity(0.85)
+                            .opacity(0.90)
                     }
                 }
                 .buttonStyle(
@@ -60,10 +61,14 @@ struct MenuBarPopoverView: View {
                     onOpenMainWindow()
                     state.loadDemoSample()
                 }
-                quickRow(iconKind: .shieldSPlus, accent: NiuMaTheme.safeSemantic, title: "打开主工坊窗口", shortcut: "") {
+                quickRow(iconKind: .shieldSPlus, accent: NiuMaTheme.safeSemantic, title: "打开主编辑窗口", shortcut: "") {
                     onOpenMainWindow()
                 }
             }
+
+            Rectangle().fill(NiuMaTheme.borderHairline).frame(height: 0.75)
+
+            ShortcutRecorderControl()
 
             Rectangle().fill(NiuMaTheme.borderHairline).frame(height: 0.75)
 
@@ -81,7 +86,7 @@ struct MenuBarPopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 276)
+        .frame(width: 296)
         .background(NiuMaTheme.inspectorSurface)
         .tint(NiuMaTheme.safeSemantic)
         .preferredColorScheme(.light)

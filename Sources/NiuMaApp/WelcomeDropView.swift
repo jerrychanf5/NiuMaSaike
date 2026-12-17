@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// Strictly ONE Persimmon-Seal Hero CTA + Glazed Porcelain secondary CTA + quiet celadon-mist utility pills.
 struct WelcomeDropView: View {
     @ObservedObject var state: AppState
+    @ObservedObject private var hotKeyManager = GlobalHotKeyManager.shared
 
     var body: some View {
         ZStack {
@@ -138,7 +139,7 @@ struct WelcomeDropView: View {
                                     NiuMaIcon(kind: .captureCrop, size: 17, primary: NiuMaTheme.elevatedSurface, accent: NiuMaTheme.alertButtonFill)
                                     Text("咔嚓截屏打码")
                                         .font(.system(size: 15, weight: .semibold, design: .rounded))
-                                    Text("⌘⇧4")
+                                    Text(hotKeyManager.displayShortcut)
                                         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
@@ -206,6 +207,18 @@ struct WelcomeDropView: View {
                             }
                             .buttonStyle(QuietCeladonButtonStyle(verticalPadding: 8, horizontalPadding: 13))
                         }
+
+                        // Inline global shortcut customizer pill
+                        ShortcutRecorderControl()
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(NiuMaTheme.recessedSurface.opacity(0.75))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(NiuMaTheme.borderHairline.opacity(0.8), lineWidth: 0.75)
+                            )
+                            .frame(maxWidth: 320, alignment: .leading)
                     }
                     .frame(maxWidth: 440, alignment: .leading)
                 }

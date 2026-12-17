@@ -250,7 +250,7 @@ struct NiuMaCLI {
                 rect: box,
                 style: style,
                 decoyCategory: .niumaRoast,
-                customDecoyText: "别破了牛马，好好搬砖吧",
+                customDecoyText: "别扒了 AI，歇会儿吧你",
                 renderSeed: 0xCAFE_BABE_2026_1217
             )
             let rA = ZeroEntropyRenderer.applyRedactions(to: imgA, regions: [reg], config: cfg)
