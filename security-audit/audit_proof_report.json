@@ -1,0 +1,35 @@
+{
+  "proof1_bit_independence": {
+    "decoy_mosaic": {
+      "diff_bytes": 0,
+      "passed": true
+    },
+    "zero_entropy_mosaic": {
+      "diff_bytes": 0,
+      "passed": true
+    },
+    "clean_matte": {
+      "diff_bytes": 0,
+      "passed": true
+    },
+    "niuma_stamp": {
+      "diff_bytes": 0,
+      "passed": true
+    }
+  },
+  "proof2_astra_cracker": {
+    "total_trials": 6,
+    "traditional_mosaic_crack_rate_pct": 100.0,
+    "niumasaike_crack_rate_pct": 16.666666666666664
+  },
+  "proof3_forensics": {
+    "png_chunks": [
+      "IHDR",
+      "IDAT",
+      "IEND"
+    ],
+    "ancillary_chunk_count": 0,
+    "min_alpha": 255,
+    "passed": true
+  }
+}

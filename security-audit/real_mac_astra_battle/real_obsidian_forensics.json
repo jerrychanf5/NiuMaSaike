@@ -1,0 +1,75 @@
+{
+  "A_traditional": {
+    "chunks": [
+      "IHDR",
+      "iCCP",
+      "IDAT",
+      "IEND"
+    ],
+    "ancillary_chunks": [
+      "iCCP"
+    ],
+    "icc_leak": "ICC profile present (520 bytes)",
+    "min_alpha": 255
+  },
+  "B_niuma_decoy": {
+    "chunks": [
+      "IHDR",
+      "IDAT",
+      "IEND"
+    ],
+    "ancillary_chunks": [],
+    "icc_leak": "None (0 metadata)",
+    "min_alpha": 255,
+    "publishTime (07:56:00)": {
+      "x_range": [
+        199,
+        306
+      ],
+      "width_px": 108,
+      "width_padding_vs_A": 39,
+      "secret_region_corr_with_A": 0.199,
+      "secret_region_mae_vs_A": 35.15
+    },
+    "createTime (09:53:53)": {
+      "x_range": [
+        200,
+        301
+      ],
+      "width_px": 102,
+      "width_padding_vs_A": 33,
+      "secret_region_corr_with_A": 0.3219,
+      "secret_region_mae_vs_A": 31.91
+    }
+  },
+  "C_niuma_zero_entropy": {
+    "chunks": [
+      "IHDR",
+      "IDAT",
+      "IEND"
+    ],
+    "ancillary_chunks": [],
+    "icc_leak": "None (0 metadata)",
+    "min_alpha": 255,
+    "publishTime (07:56:00)": {
+      "x_range": [
+        195,
+        301
+      ],
+      "width_px": 107,
+      "width_padding_vs_A": 38,
+      "secret_region_corr_with_A": 0.3405,
+      "secret_region_mae_vs_A": 37.13
+    },
+    "createTime (09:53:53)": {
+      "x_range": [
+        195,
+        301
+      ],
+      "width_px": 107,
+      "width_padding_vs_A": 38,
+      "secret_region_corr_with_A": 0.332,
+      "secret_region_mae_vs_A": 33.87
+    }
+  }
+}

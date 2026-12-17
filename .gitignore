@@ -1,0 +1,11 @@
+.build/
+.swiftpm/
+.DS_Store
+dist/
+wechat-launch/
+promo-video/
+*.xcuserdata
+*.xcworkspace
+__pycache__/
+*.pyc
+.venv/
