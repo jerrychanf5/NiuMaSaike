@@ -27,7 +27,7 @@ public enum DecoyTextBank {
         "火星奥林帕斯山88号牛马大厦B座404室",
         "银河系猎户座旋臂第三咖啡馆摸鱼工位",
         "疯狂星期四路50号肯德基VIP包厢",
-        "赛博坦星南门快递柜138-0000-0000"
+        "赛博坦星南门快递柜000-0000-0000"
     ]
 
     public static let stampLabels: [String] = [
@@ -45,8 +45,18 @@ public enum DecoyTextBank {
         detectedTag: String?,
         rng: inout SeededGenerator
     ) -> String {
-        if let custom = customText?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-            return custom
+        func clean(_ value: String) -> String {
+            String(value.filter { !$0.isNewline && !$0.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) }.prefix(80))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let custom = customText {
+            let cleaned = clean(custom)
+            if !cleaned.isEmpty {
+                let classification = VisionSensitiveRadar.classifySensitiveText(cleaned)
+                if classification != .phone && classification != .idCard && classification != .bankCard && classification != .email {
+                    return cleaned
+                }
+            }
         }
 
         let resolvedCategory: DecoyCategory
@@ -76,14 +86,21 @@ public enum DecoyTextBank {
             pool = niumaRoasts
         }
 
+        guard !pool.isEmpty else { return niumaRoasts.first ?? "" }
         let index = rng.nextInt(in: 0...(pool.count - 1))
         return pool[index]
     }
 
     public static func selectStampLabel(customLabel: String?, rng: inout SeededGenerator) -> String {
-        if let custom = customLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-            return custom
+        func clean(_ value: String) -> String {
+            String(value.filter { !$0.isNewline && !$0.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) }.prefix(80))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        if let custom = customLabel {
+            let cleaned = clean(custom)
+            if !cleaned.isEmpty { return cleaned }
+        }
+        guard !stampLabels.isEmpty else { return "" }
         let index = rng.nextInt(in: 0...(stampLabels.count - 1))
         return stampLabels[index]
     }

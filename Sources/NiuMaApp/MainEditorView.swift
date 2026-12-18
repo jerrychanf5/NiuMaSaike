@@ -58,6 +58,8 @@ struct MainEditorView: View {
                     .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
             )
             .shadow(color: NiuMaTheme.shadowTint.opacity(0.24), radius: 14, y: 6)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(message)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
@@ -67,12 +69,7 @@ struct MainEditorView: View {
     private var editorToolbar: some View {
         HStack(spacing: 10) {
             Button {
-                state.sourceImage = nil
-                state.renderedImage = nil
-                state.regions = []
-                state.detectedBlocks = []
-                state.relationalWarnings = []
-                state.auditReport = nil
+                returnToWelcomePage()
             } label: {
                 HStack(spacing: 7) {
                     if let icon = AssetLoader.loadNSImage(named: "AppIcon-1024") {
@@ -140,7 +137,7 @@ struct MainEditorView: View {
                     state.redo()
                 }
                 toolbarIcon("trash", help: "清空全部遮罩", disabled: state.regions.isEmpty) {
-                    state.clearAllRegions()
+                    clearAllRegionsWithConfirmation()
                 }
             }
 
@@ -188,7 +185,9 @@ struct MainEditorView: View {
                     horizontalPadding: 13
                 )
             )
-            .keyboardShortcut("c", modifiers: .command)
+            .keyboardShortcut("c", modifiers: [.command, .shift])
+            .help("复制零残留纯净防窥图 (⌘⇧C)")
+            .disabled(state.renderedImage == nil || state.isRenderingRedaction)
 
             // Glazed Porcelain Export Keycap
             Button {
@@ -209,6 +208,7 @@ struct MainEditorView: View {
                 )
             )
             .keyboardShortcut("s", modifiers: .command)
+            .disabled(state.renderedImage == nil || state.isRenderingRedaction)
 
             toolbarIcon(
                 state.showInspector ? "sidebar.right" : "sidebar.leading",
@@ -291,7 +291,7 @@ struct MainEditorView: View {
 
             HStack(spacing: 5) {
                 Button {
-                    state.zoomScale = max(0.3, state.zoomScale - 0.15)
+                    state.setZoom(state.zoomScale - 0.15)
                 } label: {
                     Image(systemName: "minus")
                         .font(.system(size: 10.5, weight: .semibold))
@@ -302,7 +302,7 @@ struct MainEditorView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    state.zoomScale = 1.0
+                    state.setZoom(1.0)
                 } label: {
                     Text("\(Int(state.zoomScale * 100))%")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -312,7 +312,7 @@ struct MainEditorView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    state.zoomScale = min(3.0, state.zoomScale + 0.15)
+                    state.setZoom(state.zoomScale + 0.15)
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 10.5, weight: .semibold))
@@ -351,6 +351,31 @@ struct MainEditorView: View {
         case .cleanMatte: return "极简纯色"
         case .niumaStamp: return "牛马封条"
         }
+    }
+
+    private func returnToWelcomePage() {
+        if state.hasUnsavedChanges && !state.regions.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "当前已打码图片尚未复制或导出，确定放弃并返回欢迎页吗？"
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "放弃并返回")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        state.resetEditorSession()
+    }
+
+    private func clearAllRegionsWithConfirmation() {
+        if state.regions.count >= 2 {
+            let alert = NSAlert()
+            alert.messageText = "确定清空全部遮罩吗？"
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "清空")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        state.clearAllRegions()
+        state.showToast("已清空遮罩（可按 ⌘Z 撤销）")
     }
 
     private func toolbarIcon(_ systemName: String, help: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {

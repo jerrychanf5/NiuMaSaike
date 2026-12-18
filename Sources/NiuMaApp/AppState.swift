@@ -8,6 +8,16 @@ import NiuMaCore
 /// Central observable state for 牛马赛克 Studio & Menu Bar app.
 @MainActor
 final class AppState: ObservableObject {
+    @Published private(set) var documentSessionID = UUID()
+    @Published var hasUnsavedChanges: Bool = false
+    @Published var isBatchRedacting: Bool = false
+    @Published var isRenderingRedaction: Bool = false
+    @Published var lastVerifiedExportClean: Bool? = nil
+    private var ocrTask: Task<Void, Never>?
+    private var renderTask: Task<Void, Never>?
+    private var customDecoyDebounceTask: Task<Void, Never>?
+    private var renderGeneration: UInt64 = 0
+    private var interactiveTransformSnapshot: [RedactionRegion]?
     // Source & rendered images
     @Published var sourceImage: CGImage?
     @Published var renderedImage: CGImage?
@@ -84,6 +94,7 @@ final class AppState: ObservableObject {
     // MARK: - Image Ingestion
 
     func loadImage(_ cgImage: CGImage, title: String) {
+        ocrTask?.cancel(); renderTask?.cancel(); documentSessionID = UUID()
         self.sourceImage = cgImage
         self.sourceFilename = title
         self.regions = []
@@ -94,6 +105,7 @@ final class AppState: ObservableObject {
         self.relationalWarnings = []
         self.zoomScale = 1.0
         self.isPeekingOriginal = false
+        self.hasUnsavedChanges = false; self.lastVerifiedExportClean = nil
         recomputeRedaction()
         // Automatically kick off 100% offline Apple Vision scan in background
         runOfflineOCRScan()
@@ -119,10 +131,11 @@ final class AppState: ObservableObject {
         regions initialRegions: [RedactionRegion],
         style: RedactionStyle
     ) {
+        ocrTask?.cancel(); renderTask?.cancel(); documentSessionID = UUID()
         self.activeStyle = style
         self.sourceImage = cgImage
         self.sourceFilename = "截屏_\(Self.timestampString())"
-        self.regions = initialRegions
+        self.regions = initialRegions.compactMap { guard let clamped = clampRegionRect($0.rect, to: cgImage) else { return nil }; var r = $0; r.rect = clamped; return r }
         self.selectedRegionID = initialRegions.last?.id
         self.undoStack = []
         self.redoStack = []
@@ -130,6 +143,7 @@ final class AppState: ObservableObject {
         self.relationalWarnings = []
         self.zoomScale = 1.0
         self.isPeekingOriginal = false
+        self.hasUnsavedChanges = false; self.lastVerifiedExportClean = nil
         recomputeRedaction()
         runOfflineOCRScan()
 
@@ -162,11 +176,10 @@ final class AppState: ObservableObject {
         panel.canChooseDirectories = false
         panel.title = "选择需要防 AI 打码的图片"
         if panel.runModal() == .OK, let url = panel.url {
-            if let img = ScreenCaptureService.loadImage(from: url) {
-                loadImage(img, title: url.deletingPathExtension().lastPathComponent)
-                showToast("已打开 \(url.lastPathComponent)")
-            } else {
-                showToast("无法读取图片文件", isError: true)
+            Task.detached { [weak self] in
+                let accessing = url.startAccessingSecurityScopedResource(); defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                do { let img = try SafeImageLoader.loadNormalizedCGImage(from: url); await MainActor.run { self?.loadImage(img, title: url.deletingPathExtension().lastPathComponent); self?.showToast("已打开 \(url.lastPathComponent)") } }
+                catch { await MainActor.run { self?.showToast("图片读取失败：\(error.localizedDescription)", isError: true) } }
             }
         }
     }
@@ -174,32 +187,27 @@ final class AppState: ObservableObject {
     func handleDrop(providers: [NSItemProvider]) -> Bool {
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { [weak self] item, _ in
                     var fileURL: URL?
                     if let data = item as? Data {
                         fileURL = URL(dataRepresentation: data, relativeTo: nil)
                     } else if let url = item as? URL {
                         fileURL = url
                     }
-                    if let url = fileURL, let img = ScreenCaptureService.loadImage(from: url) {
-                        Task { @MainActor in
-                            self.loadImage(img, title: url.deletingPathExtension().lastPathComponent)
-                            self.showToast("已拖入 \(url.lastPathComponent)")
-                        }
-                    }
+                    if let url = fileURL { Task.detached { [weak self] in
+                        let accessing = url.startAccessingSecurityScopedResource(); defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                        do { let img = try SafeImageLoader.loadNormalizedCGImage(from: url); await MainActor.run { self?.loadImage(img, title: url.deletingPathExtension().lastPathComponent); self?.showToast("已拖入 \(url.lastPathComponent)") } }
+                        catch { await MainActor.run { self?.showToast("图片读取失败：\(error.localizedDescription)", isError: true) } }
+                    } }
                 }
                 return true
             }
             if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
-                    if let data,
-                       let src = CGImageSourceCreateWithData(data as CFData, nil),
-                       let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) {
-                        Task { @MainActor in
-                            self.loadImage(cg, title: "拖入图片_\(Self.timestampString())")
-                            self.showToast("已拖入图片")
-                        }
-                    }
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { [weak self] data, _ in
+                    if let data { Task.detached { [weak self] in
+                        do { let cg = try SafeImageLoader.loadNormalizedCGImage(from: data); await MainActor.run { self?.loadImage(cg, title: "拖入图片_\(Self.timestampString())"); self?.showToast("已拖入图片") } }
+                        catch { await MainActor.run { self?.showToast("图片读取失败：\(error.localizedDescription)", isError: true) } }
+                    } }
                 }
                 return true
             }
@@ -216,7 +224,7 @@ final class AppState: ObservableObject {
     }
 
     func addRegion(rect: PixelRect, detectedTag: String? = nil) {
-        guard rect.width >= 6, rect.height >= 6 else { return }
+        guard let rect = clampRegionRect(rect) else { return }
         pushUndoSnapshot()
         let newRegion = RedactionRegion(
             rect: rect,
@@ -228,15 +236,17 @@ final class AppState: ObservableObject {
             detectedTag: detectedTag
         )
         regions.append(newRegion)
+        hasUnsavedChanges = true
         selectedRegionID = newRegion.id
         recomputeRedaction()
     }
 
-    func updateRegionRect(id: UUID, newRect: PixelRect, recordUndo: Bool = false) {
+    func updateRegionRect(id: UUID, newRect: PixelRect, recordUndo: Bool = false, deferRender: Bool = false) {
         guard let idx = regions.firstIndex(where: { $0.id == id }) else { return }
+        guard let rect = clampRegionRect(newRect) else { return }
         if recordUndo { pushUndoSnapshot() }
-        regions[idx].rect = newRect
-        recomputeRedaction()
+        regions[idx].rect = rect; hasUnsavedChanges = true
+        if !deferRender { recomputeRedaction() }
     }
 
     func applyStyleToSelectedOrDefault(_ style: RedactionStyle) {
@@ -278,12 +288,12 @@ final class AppState: ObservableObject {
     }
 
     func updateCustomDecoy(_ text: String) {
-        customDecoyText = text
+        customDecoyDebounceTask?.cancel(); customDecoyText = String(text.filter { ch in !ch.isNewline && !ch.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) }).prefix(80).description
         activeDecoyCategory = .custom
         if let id = selectedRegionID, let idx = regions.firstIndex(where: { $0.id == id }) {
             regions[idx].decoyCategory = .custom
-            regions[idx].customDecoyText = text
-            recomputeRedaction()
+            regions[idx].customDecoyText = customDecoyText; hasUnsavedChanges = true
+            customDecoyDebounceTask = Task { try? await Task.sleep(for: .milliseconds(120)); if !Task.isCancelled { self.recomputeRedaction(preferAsync: true) } }
         }
     }
 
@@ -324,16 +334,17 @@ final class AppState: ObservableObject {
     func runOfflineOCRScan() {
         guard let img = sourceImage else { return }
         isScanningOCR = true
-        Task {
+        ocrTask?.cancel(); let sessionID = documentSessionID
+        ocrTask = Task {
             do {
                 let blocks = try await VisionSensitiveRadar.scanImage(img)
-                await MainActor.run {
+                await MainActor.run { guard !Task.isCancelled, self.documentSessionID == sessionID else { return }
                     self.detectedBlocks = blocks
                     self.isScanningOCR = false
                     self.refreshRelationalWarnings()
                 }
             } catch {
-                await MainActor.run {
+                await MainActor.run { guard !Task.isCancelled, self.documentSessionID == sessionID else { return }
                     self.isScanningOCR = false
                     self.showToast("离线 OCR 扫描遇到问题", isError: true)
                 }
@@ -353,18 +364,18 @@ final class AppState: ObservableObject {
         }
         pushUndoSnapshot()
         for block in targets {
-            regions.append(
+            if let rect = clampRegionRect(block.rect) { regions.append(
                 RedactionRegion(
-                    rect: block.rect,
+                    rect: rect,
                     style: activeStyle,
                     decoyCategory: activeDecoyCategory,
                     customDecoyText: activeDecoyCategory == .custom ? customDecoyText : nil,
                     renderSeed: CSPRNG.randomUInt64(),
                     detectedTag: block.sensitiveType?.rawValue
-                )
-            )
+                ) ) }
         }
         selectedRegionID = regions.last?.id
+        hasUnsavedChanges = true
         recomputeRedaction()
         showToast("已一键灭掉 \(targets.count) 处敏感词，0 bit 残留")
     }
@@ -374,18 +385,18 @@ final class AppState: ObservableObject {
         guard !targets.isEmpty else { return }
         pushUndoSnapshot()
         for warn in targets {
-            regions.append(
+            if let rect = clampRegionRect(warn.block.rect) { regions.append(
                 RedactionRegion(
-                    rect: warn.block.rect,
+                    rect: rect,
                     style: activeStyle,
                     decoyCategory: activeDecoyCategory,
                     customDecoyText: activeDecoyCategory == .custom ? customDecoyText : nil,
                     renderSeed: CSPRNG.randomUInt64(),
                     detectedTag: "关联数值"
-                )
-            )
+                ) ) }
         }
         selectedRegionID = regions.last?.id
+        hasUnsavedChanges = true
         recomputeRedaction()
         showToast("漏网数值已全部堵上，AI 没辙了")
     }
@@ -400,7 +411,7 @@ final class AppState: ObservableObject {
 
     // MARK: - Core Rendering & Live Security Audit
 
-    func recomputeRedaction() {
+    func recomputeRedaction(preferAsync: Bool = false) {
         guard let src = sourceImage else {
             renderedImage = nil
             auditReport = nil
@@ -409,6 +420,27 @@ final class AppState: ObservableObject {
             return
         }
 
+        renderGeneration &+= 1; let gen = renderGeneration; renderTask?.cancel(); let sessionID = documentSessionID
+        let large = src.width * src.height > 1_600_000
+        if (preferAsync || large) && renderedImage != nil {
+            isRenderingRedaction = true
+            let regionsSnap = self.regions
+            let blocksSnap = self.detectedBlocks
+            let cfgSnap = self.sideChannelConfig
+            let verifiedSnap = self.lastVerifiedExportClean
+            renderTask = Task { [weak self] in
+                guard let self else { return }
+                let output = await Task.detached(priority: .userInitiated) { () -> (RedactionResult?, [RelationalLeakWarning], SecurityAuditReport?) in
+                    guard let result = ZeroEntropyRenderer.applyRedactions(to: src, regions: regionsSnap, config: cfgSnap) else { return (nil, [], nil) }
+                    let warns = VisionSensitiveRadar.detectRelationalLeaks(detectedBlocks: blocksSnap, redactionRegions: regionsSnap)
+                    let audit = SecurityAuditor.audit(result: result, config: cfgSnap, relationalWarnings: warns, exportedDataVerifiedClean: verifiedSnap)
+                    return (result, warns, audit)
+                }.value
+                guard !Task.isCancelled, self.documentSessionID == sessionID, self.renderGeneration == gen else { return }
+                if let result = output.0 { self.renderedImage = result.image; self.lastRecords = result.records }
+                self.relationalWarnings = output.1; self.auditReport = output.2; self.isRenderingRedaction = false
+            }; return
+        }
         guard let result = ZeroEntropyRenderer.applyRedactions(
             to: src,
             regions: regions,
@@ -427,9 +459,15 @@ final class AppState: ObservableObject {
         auditReport = SecurityAuditor.audit(
             result: result,
             config: sideChannelConfig,
-            relationalWarnings: relationalWarnings
+            relationalWarnings: relationalWarnings, exportedDataVerifiedClean: lastVerifiedExportClean
         )
     }
+
+    func beginInteractiveRegionTransform() { if interactiveTransformSnapshot == nil { interactiveTransformSnapshot = regions } }
+    func commitInteractiveRegionTransform() { defer { interactiveTransformSnapshot = nil }; guard let snap = interactiveTransformSnapshot, snap != regions else { return }; undoStack.append(snap); redoStack.removeAll(); hasUnsavedChanges = true; recomputeRedaction(preferAsync: true) }
+    func clampRegionRect(_ rect: PixelRect, to img: CGImage? = nil) -> PixelRect? { let image = img ?? sourceImage; guard let image, rect.x.isFinite, rect.y.isFinite, rect.width.isFinite, rect.height.isFinite else { return nil }; let x=max(0,min(rect.x,Double(image.width))); let y=max(0,min(rect.y,Double(image.height))); let w=max(0,min(rect.width,Double(image.width)-x)); let h=max(0,min(rect.height,Double(image.height)-y)); return w >= 6 && h >= 6 ? PixelRect(x:x,y:y,width:w,height:h) : nil }
+    func setZoom(_ value: CGFloat) { guard value.isFinite else { return }; zoomScale = min(4, max(0.25, value)) }
+    func resetEditorSession() { ocrTask?.cancel(); renderTask?.cancel(); documentSessionID = UUID(); sourceImage=nil; renderedImage=nil; regions=[]; selectedRegionID=nil; undoStack=[]; redoStack=[]; detectedBlocks=[]; relationalWarnings=[]; auditReport=nil; lastRecords=[]; lastVerifiedExportClean=nil; hasUnsavedChanges=false; isBatchRedacting=false; isRenderingRedaction=false; isPeekingOriginal=false; zoomScale=1; dragStartImagePoint=nil; dragCurrentImagePoint=nil; movingRegionID=nil; movingOriginRect=nil; resizingRegionID=nil; resizingOriginRect=nil; interactiveTransformSnapshot=nil }
 
     private func refreshRelationalWarnings() {
         guard let src = sourceImage else { return }
@@ -450,11 +488,12 @@ final class AppState: ObservableObject {
 
     func copyCleanImageToClipboard() {
         guard let img = renderedImage,
-              let cleanPNG = CleanImageExporter.encodeCleanData(from: img, format: .png) else {
+              let cleanPNG = CleanImageExporter.encodeCleanData(from: img, format: .png, stripMetadata: sideChannelConfig.stripAllMetadata) else {
             showToast("当前没有可复制的图片", isError: true)
             return
         }
         ScreenCaptureService.writeCleanPNGToClipboard(cleanPNG)
+        let verified = CleanImageExporter.verifyCleanImageData(cleanPNG, format: .png); lastVerifiedExportClean = verified; hasUnsavedChanges = false
         totalProtectedCount += 1
         showToast("已复制防窥图！EXIF 全扒光，放心发朋友圈")
     }
@@ -469,7 +508,8 @@ final class AppState: ObservableObject {
             let ext = url.pathExtension.lowercased()
             let format: CleanExportFormat = (ext == "jpg" || ext == "jpeg") ? .jpeg : .png
             do {
-                try CleanImageExporter.writeCleanFile(image: img, to: url, format: format)
+                try CleanImageExporter.writeCleanFile(image: img, to: url, format: format, stripMetadata: sideChannelConfig.stripAllMetadata)
+                let data = try Data(contentsOf: url); let verified = CleanImageExporter.verifyCleanImageData(data, format: format); lastVerifiedExportClean = verified; hasUnsavedChanges = false
                 totalProtectedCount += 1
                 showToast("已纯净导出至 \(url.lastPathComponent)")
             } catch {
@@ -482,7 +522,7 @@ final class AppState: ObservableObject {
 
     func showToast(_ message: String, isError: Bool = false) {
         toastDismissTask?.cancel()
-        toastMessage = message
+        let sanitized = String(message.replacingOccurrences(of: "/Users/", with: "~/").prefix(120)); toastMessage = sanitized
         toastIsError = isError
         toastDismissTask = Task {
             try? await Task.sleep(for: .seconds(3.0))
@@ -493,6 +533,8 @@ final class AppState: ObservableObject {
             }
         }
     }
+
+    func requestQuitApplication() { guard sourceImage != nil && hasUnsavedChanges && !regions.isEmpty else { NSApp.terminate(nil); return }; let alert = NSAlert(); alert.messageText = "当前已打码图片尚未复制或导出，确定直接退出吗？"; alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "直接退出"); if alert.runModal() == .alertSecondButtonReturn { hasUnsavedChanges = false; NSApp.terminate(nil) } }
 
     private static func timestampString() -> String {
         let f = DateFormatter()

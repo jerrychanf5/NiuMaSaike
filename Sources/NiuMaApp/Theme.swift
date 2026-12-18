@@ -320,19 +320,26 @@ struct StyleMiniSwatch: View {
 
 /// Loads bundled artwork from the app bundle (`Contents/Resources`) or local `assets/` folder during SwiftPM dev runs.
 enum AssetLoader {
+    nonisolated(unsafe) private static let cache = NSCache<NSString, NSImage>()
+
     static func loadNSImage(named baseName: String) -> NSImage? {
+        if let cached = cache.object(forKey: baseName as NSString) {
+            return cached
+        }
         if let resURL = Bundle.main.url(forResource: baseName, withExtension: "png"),
            let img = NSImage(contentsOf: resURL) {
+            cache.setObject(img, forKey: baseName as NSString)
             return img
         }
+        var candidates = [Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("assets/\(baseName).png")]
+#if DEBUG
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        let candidates = [
-            cwd.appendingPathComponent("assets/\(baseName).png"),
-            Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("assets/\(baseName).png")
-        ]
+        candidates.insert(cwd.appendingPathComponent("assets/\(baseName).png"), at: 0)
+#endif
         for url in candidates {
             if FileManager.default.fileExists(atPath: url.path),
                let img = NSImage(contentsOf: url) {
+                cache.setObject(img, forKey: baseName as NSString)
                 return img
             }
         }

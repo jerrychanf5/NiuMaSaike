@@ -56,6 +56,16 @@ struct InspectorPanelView: View {
             badgeBg = NiuMaTheme.recessedSurface
             badgeFg = NiuMaTheme.inkSecondary
             badgeBorder = NiuMaTheme.borderHairline
+        } else if let r = report, (!r.dataFlowIsolationVerified || r.originalPixelSurvivalPercent > 0) {
+            badgeText = "❌ 校验异常"
+            badgeBg = NiuMaTheme.alertWash
+            badgeFg = NiuMaTheme.alertInk
+            badgeBorder = NiuMaTheme.alertBorder
+        } else if state.isRenderingRedaction && report == nil {
+            badgeText = "⏳ 核算中"
+            badgeBg = NiuMaTheme.recessedSurface
+            badgeFg = NiuMaTheme.inkSecondary
+            badgeBorder = NiuMaTheme.borderHairline
         } else if relCount > 0 {
             badgeText = "👀 旁边露馅咯"
             badgeBg = NiuMaTheme.alertWash
@@ -94,11 +104,11 @@ struct InspectorPanelView: View {
 
             // Soft celadon-jade glaze metrics strip
             HStack(spacing: 8) {
-                compactPill(label: "残留", value: "0.00%", tint: NiuMaTheme.safeWash, fg: NiuMaTheme.safeInk, border: NiuMaTheme.safeBorder)
-                compactPill(label: "互信息", value: "0 bit", tint: NiuMaTheme.safeWash, fg: NiuMaTheme.safeInk, border: NiuMaTheme.safeBorder)
+                compactPill(label: "残留", value: report == nil ? "--" : String(format: "%.2f%%", report!.originalPixelSurvivalPercent), tint: (report?.originalPixelSurvivalPercent ?? 0) > 0 ? NiuMaTheme.alertWash : NiuMaTheme.safeWash, fg: (report?.originalPixelSurvivalPercent ?? 0) > 0 ? NiuMaTheme.alertInk : NiuMaTheme.safeInk, border: (report?.originalPixelSurvivalPercent ?? 0) > 0 ? NiuMaTheme.alertBorder : NiuMaTheme.safeBorder)
+                compactPill(label: "互信息", value: report == nil ? "--" : String(format: "%.2f bit", report!.mutualInformationBits), tint: (report?.mutualInformationBits ?? 0) > 0 ? NiuMaTheme.alertWash : NiuMaTheme.safeWash, fg: (report?.mutualInformationBits ?? 0) > 0 ? NiuMaTheme.alertInk : NiuMaTheme.safeInk, border: (report?.mutualInformationBits ?? 0) > 0 ? NiuMaTheme.alertBorder : NiuMaTheme.safeBorder)
                 compactPill(
                     label: "EXIF",
-                    value: state.sideChannelConfig.stripAllMetadata ? "全扒光" : "保留",
+                    value: state.sideChannelConfig.stripAllMetadata ? (report?.metadataStrippedVerified == true ? "已验0段" : "导出剥离") : "保留",
                     tint: state.sideChannelConfig.stripAllMetadata ? NiuMaTheme.safeWash : NiuMaTheme.alertWash,
                     fg: state.sideChannelConfig.stripAllMetadata ? NiuMaTheme.safeInk : NiuMaTheme.alertInk,
                     border: state.sideChannelConfig.stripAllMetadata ? NiuMaTheme.safeBorder : NiuMaTheme.alertBorder

@@ -28,6 +28,14 @@ struct HotKeyShortcut: Codable, Equatable, Sendable {
         self == Self.defaultCapture
     }
 
+    var isValidForRegistration: Bool {
+        let legal = UInt32(controlKey | optionKey | shiftKey | cmdKey)
+        let modsValid = (carbonModifiers & ~legal) == 0
+        let function = Self.functionKeyLabels[keyCode] != nil
+        let nonModifier = Self.keyLabel(for: keyCode) != "?" && ![UInt32(kVK_Command), UInt32(kVK_Shift), UInt32(kVK_Option), UInt32(kVK_Control)].contains(keyCode)
+        return modsValid && nonModifier && (function || (carbonModifiers & UInt32(cmdKey | optionKey | controlKey)) != 0) && !displayString.isEmpty
+    }
+
     /// Converts an AppKit `.keyDown` event into a valid global shortcut, or returns `nil` if invalid
     /// (e.g., bare letter without modifiers, ESC, or modifier-only press).
     static func from(event: NSEvent) -> HotKeyShortcut? {
@@ -139,19 +147,23 @@ final class GlobalHotKeyManager: ObservableObject {
     @Published private(set) var currentShortcut: HotKeyShortcut
     @Published var statusNote: String?
     @Published var statusIsError: Bool = false
+    @Published private(set) var isHotKeyActive: Bool = false
 
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
     private var onTrigger: (@MainActor () -> Void)?
-    private var isPausedForRecording: Bool = false
+    private var activePauseTokens: Set<UUID> = []
+    private var registeredHotKeyID: UInt32 = 1
+    private var lastTriggerTime: CFAbsoluteTime = 0
     private var noteClearTask: Task<Void, Never>?
 
     private init() {
         if let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
-           let saved = try? JSONDecoder().decode(HotKeyShortcut.self, from: data) {
+           let saved = try? JSONDecoder().decode(HotKeyShortcut.self, from: data), saved.isValidForRegistration {
             self.currentShortcut = saved
         } else {
             self.currentShortcut = .defaultCapture
+            UserDefaults.standard.removeObject(forKey: Self.defaultsKey)
         }
     }
 
@@ -163,31 +175,33 @@ final class GlobalHotKeyManager: ObservableObject {
     @discardableResult
     func registerCaptureHotKey(handler: @escaping @MainActor () -> Void) -> Bool {
         self.onTrigger = handler
+        if !activePauseTokens.isEmpty { return isHotKeyActive }
         ensureEventHandlerInstalled()
         return bindCarbonHotKey(currentShortcut)
     }
 
     /// Temporarily unregisters the active Carbon hotkey while the user is recording a new key combo
     /// so pressing the current shortcut does not fire capture mid-recording.
-    func pauseForRecording() {
-        isPausedForRecording = true
-        if let ref = hotKeyRef {
-            UnregisterEventHotKey(ref)
-            hotKeyRef = nil
-        }
+    func beginRecordingPause() -> UUID {
+        let token = UUID(); activePauseTokens.insert(token)
+        if activePauseTokens.count == 1, let ref = hotKeyRef { UnregisterEventHotKey(ref); hotKeyRef = nil; isHotKeyActive = false }
+        return token
     }
-
+    func endRecordingPause(_ token: UUID) {
+        activePauseTokens.remove(token)
+        if activePauseTokens.isEmpty { isHotKeyActive = bindCarbonHotKey(currentShortcut) }
+    }
+    func pauseForRecording() { _ = beginRecordingPause() }
     func resumeAfterRecording() {
-        guard isPausedForRecording else { return }
-        isPausedForRecording = false
-        _ = bindCarbonHotKey(currentShortcut)
+        guard !activePauseTokens.isEmpty else { return }
+        activePauseTokens.removeAll(); isHotKeyActive = bindCarbonHotKey(currentShortcut)
     }
 
     /// Updates and persists the user's custom global shortcut with automatic conflict rollback.
     @discardableResult
     func updateShortcut(_ newShortcut: HotKeyShortcut) -> Bool {
         let previous = currentShortcut
-        isPausedForRecording = false
+        activePauseTokens.removeAll()
         ensureEventHandlerInstalled()
 
         if bindCarbonHotKey(newShortcut) {
@@ -199,7 +213,8 @@ final class GlobalHotKeyManager: ObservableObject {
             return true
         } else {
             // Conflict with macOS system or another app -> cleanly restore previous working shortcut
-            _ = bindCarbonHotKey(previous)
+            let restored = bindCarbonHotKey(previous)
+            isHotKeyActive = restored
             showTransientStatus("\(newShortcut.displayString) 已被系统占用，请换一组", isError: true)
             return false
         }
@@ -219,6 +234,7 @@ final class GlobalHotKeyManager: ObservableObject {
             RemoveEventHandler(handler)
             eventHandlerRef = nil
         }
+        isHotKeyActive = false
         onTrigger = nil
     }
 
@@ -228,9 +244,13 @@ final class GlobalHotKeyManager: ObservableObject {
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
         )
-        _ = InstallEventHandler(
+        let status = InstallEventHandler(
             GetApplicationEventTarget(),
-            { _, _, _ -> OSStatus in
+            { _, event, _ -> OSStatus in
+                var hotKeyID = EventHotKeyID()
+                let size = MemoryLayout<EventHotKeyID>.size
+                guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(kEventParamDirectObject), nil, size, nil, &hotKeyID) == noErr,
+                      hotKeyID.signature == OSType(0x4E4D_534B), hotKeyID.id == GlobalHotKeyManager.shared.registeredHotKeyID else { return noErr }
                 Task { @MainActor in
                     GlobalHotKeyManager.shared.handleHotKeyPressed()
                 }
@@ -241,6 +261,7 @@ final class GlobalHotKeyManager: ObservableObject {
             nil,
             &eventHandlerRef
         )
+        if status != noErr { eventHandlerRef = nil }
     }
 
     @discardableResult
@@ -261,11 +282,13 @@ final class GlobalHotKeyManager: ObservableObject {
             0,
             &hotKeyRef
         )
+        isHotKeyActive = regStatus == noErr
         return regStatus == noErr
     }
 
     private func handleHotKeyPressed() {
-        guard !isPausedForRecording else { return }
+        guard activePauseTokens.isEmpty else { return }
+        let now = CFAbsoluteTimeGetCurrent(); guard now - lastTriggerTime >= 0.25 else { return }; lastTriggerTime = now
         onTrigger?()
     }
 

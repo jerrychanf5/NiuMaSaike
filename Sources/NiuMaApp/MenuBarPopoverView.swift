@@ -53,7 +53,23 @@ struct MenuBarPopoverView: View {
                     )
                 )
 
-                quickRow(iconKind: .pasteBoard, accent: NiuMaTheme.primaryAccent, title: "粘贴剪贴板图片", shortcut: "⌘V") {
+                if !ScreenCaptureService.hasScreenRecordingPermission {
+                    Button {
+                        ScreenCaptureService.requestScreenRecordingPermission()
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        Text("未开启屏幕录制权限 · 点此开启")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(NiuMaTheme.alertInk)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                    .buttonStyle(.plain)
+                    .help("打开系统设置以开启屏幕录制权限")
+                }
+
+                quickRow(iconKind: .pasteBoard, accent: NiuMaTheme.primaryAccent, title: "粘贴剪贴板图片", shortcut: "") {
                     onOpenMainWindow()
                     state.importFromClipboard()
                 }
@@ -78,7 +94,7 @@ struct MenuBarPopoverView: View {
                     .foregroundColor(NiuMaTheme.inkMuted)
                 Spacer()
                 Button("退出") {
-                    NSApp.terminate(nil)
+                    state.requestQuitApplication()
                 }
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundColor(NiuMaTheme.inkSecondary)

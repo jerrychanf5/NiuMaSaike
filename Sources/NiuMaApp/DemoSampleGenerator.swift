@@ -10,7 +10,7 @@ enum DemoSampleGenerator {
     static func makeDemoScreenshot() -> CGImage? {
         let width = 1080
         let height = 740
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
 
         guard let ctx = CGContext(
@@ -24,7 +24,7 @@ enum DemoSampleGenerator {
         ) else { return nil }
 
         func rgba(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1.0) -> CGColor {
-            CGColor(colorSpace: colorSpace, components: [r/255, g/255, b/255, a])!
+            CGColor(colorSpace: colorSpace, components: [r/255, g/255, b/255, a]) ?? CGColor(gray: 0, alpha: a)
         }
 
         // Light iOS/macOS app surface
@@ -39,7 +39,7 @@ enum DemoSampleGenerator {
                 kCTFontAttributeName: font,
                 kCTForegroundColorAttributeName: color
             ]
-            let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs as CFDictionary)!
+            guard let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs as CFDictionary) else { return }
             let line = CTLineCreateWithAttributedString(attrStr)
             var ascent: CGFloat = 0
             var descent: CGFloat = 0
@@ -117,15 +117,15 @@ enum DemoSampleGenerator {
         fillCard(x: 734, yTop: 296, w: 284, h: 58, radius: 12, fill: rgba(149, 236, 105))
         drawText("踏马的你在说什么呢，小机灵鬼", x: 750, yTop: 314, size: 16)
 
-        drawText("联系人邮箱: demo@niuma.dev", x: 706, yTop: 392, size: 15, color: rgba(71, 85, 105))
-        drawText("联系电话: 13812345678", x: 706, yTop: 424, size: 15, color: rgba(71, 85, 105))
+        drawText("联系人邮箱: demo@niuma.invalid", x: 706, yTop: 392, size: 15, color: rgba(71, 85, 105))
+        drawText("联系电话: 138-0000-0000", x: 706, yTop: 424, size: 15, color: rgba(71, 85, 105))
 
         // Bottom Card: Simulated Express / Takeout Address
         fillCard(x: 36, yTop: 500, w: 1008, h: 206, radius: 18)
         drawText("模拟快递/外卖收件单", x: 64, yTop: 526, size: 20, bold: true)
-        drawText("收件人：陈牛马    手机：13987654321", x: 64, yTop: 572, size: 19)
-        drawText("收货地址：上海市浦东新区张江高科技园区亮秀路88号牛马大厦B座1208室", x: 64, yTop: 614, size: 19)
-        drawText("证件核验尾号：31011519950618452X    订单金额：¥289.50", x: 64, yTop: 656, size: 17, color: rgba(100, 116, 139))
+        drawText("收件人：陈牛马    手机：139-0000-0000", x: 64, yTop: 572, size: 19)
+        drawText("收货地址：虚构测试市青瓷区牛马大道88号演示大厦404室", x: 64, yTop: 614, size: 19)
+        drawText("测试账户尾号：00008888    订单金额：¥289.50（虚构演示样图）", x: 64, yTop: 656, size: 17, color: rgba(100, 116, 139))
 
         return ctx.makeImage()
     }

@@ -1,8 +1,16 @@
 import Foundation
 import Security
+import os
 
 /// Cryptographically secure randomness utilities backed by Apple's Security.framework (`SecRandomCopyBytes`).
 public enum CSPRNG {
+    private static let fallbackLock = OSAllocatedUnfairLock(initialState: false)
+    public static var didFallbackToSystemRNG: Bool { fallbackLock.withLock { $0 } }
+    private static func markFallback() {
+        fallbackLock.withLock { $0 = true }
+        Logger(subsystem: "NiuMaCore", category: "CSPRNG").warning("SecRandomCopyBytes failed; falling back to SystemRandomNumberGenerator")
+    }
+    public enum CSPRNGError: Error, Sendable { case systemRandomFailure(OSStatus) }
     /// Generates a cryptographically secure random UInt64 from the OS CSPRNG.
     public static func randomUInt64() -> UInt64 {
         var value: UInt64 = 0
@@ -10,6 +18,7 @@ public enum CSPRNG {
         if status == errSecSuccess {
             return value
         }
+        markFallback()
         // Fallback to SystemRandomNumberGenerator (also backed by arc4random_buf on Darwin)
         var sys = SystemRandomNumberGenerator()
         return sys.next()
@@ -21,12 +30,20 @@ public enum CSPRNG {
         var bytes = [UInt8](repeating: 0, count: count)
         let status = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
         if status != errSecSuccess {
+            markFallback()
             var sys = SystemRandomNumberGenerator()
             for i in 0..<count {
                 bytes[i] = UInt8.random(in: 0...255, using: &sys)
             }
         }
         return bytes
+    }
+
+    public static func randomUInt64Strict() throws -> UInt64 {
+        var value: UInt64 = 0
+        let status = SecRandomCopyBytes(kSecRandomDefault, MemoryLayout<UInt64>.size, &value)
+        guard status == errSecSuccess else { throw CSPRNGError.systemRandomFailure(status) }
+        return value
     }
 }
 
@@ -72,10 +89,7 @@ public struct SeededGenerator: RandomNumberGenerator, Sendable {
     }
 
     public mutating func nextInt(in range: ClosedRange<Int>) -> Int {
-        guard range.lowerBound < range.upperBound else { return range.lowerBound }
-        let span = UInt64(range.upperBound - range.lowerBound) + 1
-        let val = next() % span
-        return range.lowerBound + Int(val)
+        Int.random(in: range, using: &self)
     }
 
     public mutating func nextDouble() -> Double {

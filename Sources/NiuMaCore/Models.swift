@@ -88,6 +88,7 @@ public struct SideChannelConfig: Codable, Equatable, Sendable {
 
     /// Strip all EXIF, PNG text chunks, thumbnails, and extended attributes on export.
     public var stripAllMetadata: Bool
+    public var strictZeroSemanticEntropy: Bool
 
     public init(
         haloGuardPixels: Int = 5,
@@ -95,7 +96,8 @@ public struct SideChannelConfig: Codable, Equatable, Sendable {
         lengthQuantizeStep: Int = 32,
         maxRandomJitterPixels: Int = 24,
         mosaicBlockSize: Int = 10,
-        stripAllMetadata: Bool = true
+        stripAllMetadata: Bool = true,
+        strictZeroSemanticEntropy: Bool = true
     ) {
         self.haloGuardPixels = max(0, min(haloGuardPixels, 24))
         self.lengthPaddingEnabled = lengthPaddingEnabled
@@ -103,6 +105,7 @@ public struct SideChannelConfig: Codable, Equatable, Sendable {
         self.maxRandomJitterPixels = max(0, min(maxRandomJitterPixels, 96))
         self.mosaicBlockSize = max(4, min(mosaicBlockSize, 32))
         self.stripAllMetadata = stripAllMetadata
+        self.strictZeroSemanticEntropy = strictZeroSemanticEntropy
     }
 
     public static let maximumSecurity = SideChannelConfig(
@@ -124,17 +127,14 @@ public struct PixelRect: Codable, Equatable, Hashable, Sendable {
     public var height: Double
 
     public init(x: Double, y: Double, width: Double, height: Double) {
-        self.x = x
-        self.y = y
-        self.width = max(0, width)
-        self.height = max(0, height)
+        self.x = x.isFinite ? x : 0
+        self.y = y.isFinite ? y : 0
+        self.width = width.isFinite ? max(0, width) : 0
+        self.height = height.isFinite ? max(0, height) : 0
     }
 
     public init(_ cgRect: CGRect) {
-        self.x = Double(cgRect.origin.x)
-        self.y = Double(cgRect.origin.y)
-        self.width = Double(max(0, cgRect.size.width))
-        self.height = Double(max(0, cgRect.size.height))
+        self.init(x: Double(cgRect.origin.x), y: Double(cgRect.origin.y), width: Double(cgRect.size.width), height: Double(cgRect.size.height))
     }
 
     public var cgRect: CGRect {
@@ -146,12 +146,17 @@ public struct PixelRect: Codable, Equatable, Hashable, Sendable {
     public var midX: Double { x + width / 2.0 }
     public var midY: Double { y + height / 2.0 }
     public var area: Double { width * height }
+    public var isValidFinitePositive: Bool { x.isFinite && y.isFinite && width.isFinite && height.isFinite && width > 0 && height > 0 }
 
     public func clamped(toWidth imageWidth: Int, height imageHeight: Int) -> PixelRect {
-        let clampedX = max(0, min(Double(imageWidth), x))
-        let clampedY = max(0, min(Double(imageHeight), y))
-        let clampedMaxX = max(clampedX, min(Double(imageWidth), maxX))
-        let clampedMaxY = max(clampedY, min(Double(imageHeight), maxY))
+        guard imageWidth > 0, imageHeight > 0 else { return PixelRect(x: 0, y: 0, width: 0, height: 0) }
+        let safeX = x.isFinite ? x : 0, safeY = y.isFinite ? y : 0
+        let safeMaxX = (x + width).isFinite ? x + width : (x >= 0 ? Double(imageWidth) : 0)
+        let safeMaxY = (y + height).isFinite ? y + height : (y >= 0 ? Double(imageHeight) : 0)
+        let clampedX = max(0, min(Double(imageWidth), safeX))
+        let clampedY = max(0, min(Double(imageHeight), safeY))
+        let clampedMaxX = max(clampedX, min(Double(imageWidth), safeMaxX))
+        let clampedMaxY = max(clampedY, min(Double(imageHeight), safeMaxY))
         return PixelRect(
             x: floor(clampedX),
             y: floor(clampedY),
@@ -178,6 +183,21 @@ public struct RedactionRegion: Codable, Equatable, Identifiable, Sendable {
     public var renderSeed: UInt64
     /// Optional detected entity label (e.g. "手机号", "金额", "持仓名称").
     public var detectedTag: String?
+
+    private enum CodingKeys: String, CodingKey { case id, rect, style, decoyCategory, customDecoyText, customStampLabel, detectedTag }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id); try c.encode(rect, forKey: .rect); try c.encode(style, forKey: .style)
+        try c.encode(decoyCategory, forKey: .decoyCategory); try c.encode(customDecoyText, forKey: .customDecoyText)
+        try c.encode(customStampLabel, forKey: .customStampLabel); try c.encode(detectedTag, forKey: .detectedTag)
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id); self.rect = try c.decode(PixelRect.self, forKey: .rect)
+        self.style = try c.decode(RedactionStyle.self, forKey: .style); self.decoyCategory = try c.decode(DecoyCategory.self, forKey: .decoyCategory)
+        self.customDecoyText = try c.decodeIfPresent(String.self, forKey: .customDecoyText); self.customStampLabel = try c.decodeIfPresent(String.self, forKey: .customStampLabel)
+        self.detectedTag = try c.decodeIfPresent(String.self, forKey: .detectedTag); self.renderSeed = CSPRNG.randomUInt64()
+    }
 
     public init(
         id: UUID = UUID(),
@@ -270,6 +290,7 @@ public struct AppliedRedactionRecord: Codable, Equatable, Sendable {
     public var edgeBleedDetected: Bool
     public var edgeBleedRatio: Double
     public var widthPaddingAdded: Double
+    public var lengthProtectionComplete: Bool
 
     public init(
         regionID: UUID,
@@ -279,7 +300,8 @@ public struct AppliedRedactionRecord: Codable, Equatable, Sendable {
         plantedDecoyText: String?,
         edgeBleedDetected: Bool,
         edgeBleedRatio: Double,
-        widthPaddingAdded: Double
+        widthPaddingAdded: Double,
+        lengthProtectionComplete: Bool = true
     ) {
         self.regionID = regionID
         self.originalRect = originalRect
@@ -289,6 +311,16 @@ public struct AppliedRedactionRecord: Codable, Equatable, Sendable {
         self.edgeBleedDetected = edgeBleedDetected
         self.edgeBleedRatio = edgeBleedRatio
         self.widthPaddingAdded = widthPaddingAdded
+        self.lengthProtectionComplete = lengthProtectionComplete
+    }
+}
+
+public struct RedactionVerificationTelemetry: Codable, Equatable, Sendable {
+    public var buffersDimensionMatched: Bool; public var allOpaqueAlphaVerified: Bool; public var totalMaskedPixels: Int
+    public var unoverwrittenPixelCount: Int; public var measuredUnoverwrittenPercent: Double; public var maxEmpiricalLuminanceCorrelation: Double
+    public var measuredDiscretizedMIBits: Double; public var dataFlowIsolationVerified: Bool
+    public init(buffersDimensionMatched: Bool, allOpaqueAlphaVerified: Bool, totalMaskedPixels: Int, unoverwrittenPixelCount: Int, measuredUnoverwrittenPercent: Double, maxEmpiricalLuminanceCorrelation: Double, measuredDiscretizedMIBits: Double, dataFlowIsolationVerified: Bool) {
+        self.buffersDimensionMatched = buffersDimensionMatched; self.allOpaqueAlphaVerified = allOpaqueAlphaVerified; self.totalMaskedPixels = totalMaskedPixels; self.unoverwrittenPixelCount = unoverwrittenPixelCount; self.measuredUnoverwrittenPercent = measuredUnoverwrittenPercent; self.maxEmpiricalLuminanceCorrelation = maxEmpiricalLuminanceCorrelation; self.measuredDiscretizedMIBits = measuredDiscretizedMIBits; self.dataFlowIsolationVerified = dataFlowIsolationVerified
     }
 }
 
@@ -370,6 +402,11 @@ public struct SecurityAuditReport: Codable, Equatable, Sendable {
     public var records: [AppliedRedactionRecord]
     public var securityGrade: String
     public var summary: String
+    public var measuredEmpiricalMIBits: Double
+    public var measuredMaxCorrelation: Double
+    public var metadataStripRequested: Bool
+    public var metadataStrippedVerified: Bool
+    public var dataFlowIsolationVerified: Bool
 
     public init(
         totalRegions: Int,
@@ -382,7 +419,12 @@ public struct SecurityAuditReport: Codable, Equatable, Sendable {
         metadataStripped: Bool,
         records: [AppliedRedactionRecord],
         securityGrade: String,
-        summary: String
+        summary: String,
+        measuredEmpiricalMIBits: Double = 0,
+        measuredMaxCorrelation: Double = 0,
+        metadataStripRequested: Bool = true,
+        metadataStrippedVerified: Bool = false,
+        dataFlowIsolationVerified: Bool = true
     ) {
         self.totalRegions = totalRegions
         self.originalPixelSurvivalPercent = originalPixelSurvivalPercent
@@ -395,5 +437,11 @@ public struct SecurityAuditReport: Codable, Equatable, Sendable {
         self.records = records
         self.securityGrade = securityGrade
         self.summary = summary
+        self.measuredEmpiricalMIBits = measuredEmpiricalMIBits; self.measuredMaxCorrelation = measuredMaxCorrelation; self.metadataStripRequested = metadataStripRequested; self.metadataStrippedVerified = metadataStrippedVerified; self.dataFlowIsolationVerified = dataFlowIsolationVerified
+    }
+    public func sanitizedForExternalExport() -> SecurityAuditReport {
+        var copy = self
+        copy.records = records.map { rec in var r = rec; r.originalRect = r.effectiveRect; r.widthPaddingAdded = 0; r.plantedDecoyText = nil; r.edgeBleedRatio = r.edgeBleedDetected ? 1.0 : 0.0; return r }
+        return copy
     }
 }

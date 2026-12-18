@@ -5,15 +5,21 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 APP_NAME="牛马赛克.app"
 APP_BUNDLE="$DIST_DIR/$APP_NAME"
-VERSION="${1:-1.0.0}"
+VERSION="${1:-1.3.0}"
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9]+)?$ ]]; then echo "Invalid version: $VERSION" >&2; exit 1; fi
 
 echo "🔨 Building release binaries (arm64)..."
 cd "$ROOT_DIR"
-swift build -c release --product NiuMaSaike
-swift build -c release --product niumasaike-cli
+swift build -c release --arch arm64 --product NiuMaSaike
+swift build -c release --arch arm64 --product niumasaike-cli
 
-APP_BIN="$ROOT_DIR/.build/release/NiuMaSaike"
-CLI_BIN="$ROOT_DIR/.build/release/niumasaike-cli"
+BIN_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
+APP_BIN="$BIN_DIR/NiuMaSaike"
+CLI_BIN="$BIN_DIR/niumasaike-cli"
+for binary in "$APP_BIN" "$CLI_BIN"; do
+    archs="$(lipo -archs "$binary")"
+    [[ " $archs " == *" arm64 "* ]] || { echo "Missing arm64 architecture in $binary" >&2; exit 1; }
+done
 
 echo "📦 Assembling $APP_BUNDLE (v$VERSION)..."
 rm -rf "$APP_BUNDLE"
@@ -70,8 +76,22 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-echo "🔐 Applying ad-hoc code signature..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_BUNDLE/Contents/Info.plist"
+plutil -lint "$APP_BUNDLE/Contents/Info.plist"
+
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+sign_target() {
+  local target="$1"
+  if [[ "$CODESIGN_IDENTITY" != "-" ]]; then
+    codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$target"
+  else
+    codesign --force --sign "-" "$target"
+  fi
+}
+sign_target "$APP_BUNDLE/Contents/MacOS/niumasaike-cli"
+sign_target "$APP_BUNDLE/Contents/MacOS/NiuMaSaike"
+sign_target "$APP_BUNDLE"
+codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
 echo "✅ Packaged: $APP_BUNDLE"
 du -sh "$APP_BUNDLE"

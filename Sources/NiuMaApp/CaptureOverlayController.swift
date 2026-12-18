@@ -57,7 +57,11 @@ final class CaptureOverlayViewModel: ObservableObject {
     @Published var detectedSensitiveBlocks: [DetectedTextBlock] = []
     @Published var isScanningOCR: Bool = false
 
+    private var fullScreenRegions: [RedactionRegion] = []
     private var undoStack: [[RedactionRegion]] = []
+    private var currentCropPixelRect: CGRect = .zero
+    private var ocrTask: Task<Void, Never>?
+    private var cropGeneration: UInt64 = 0
 
     // Callbacks wired by CaptureOverlayController
     var onCopyClean: ((CGImage, Int) -> Void)?
@@ -190,12 +194,13 @@ final class CaptureOverlayViewModel: ObservableObject {
         let sx = pixelScaleX
         let sy = pixelScaleY
         let imgBounds = CGRect(x: 0, y: 0, width: capture.image.width, height: capture.image.height)
-        let newPxRect = CGRect(
-            x: floor(selectionRect.minX * sx),
-            y: floor(selectionRect.minY * sy),
-            width: max(4, floor(selectionRect.width * sx)),
-            height: max(4, floor(selectionRect.height * sy))
-        ).intersection(imgBounds)
+        let minPxX = floor(selectionRect.minX * sx)
+        let minPxY = floor(selectionRect.minY * sy)
+        let maxPxX = max(minPxX + 4, ceil(selectionRect.maxX * sx))
+        let maxPxY = max(minPxY + 4, ceil(selectionRect.maxY * sy))
+        let newPxRect = CGRect(x: minPxX, y: minPxY,
+                               width: maxPxX - minPxX, height: maxPxY - minPxY)
+            .intersection(imgBounds)
 
         guard !newPxRect.isNull, let cropped = capture.image.cropping(to: newPxRect) else {
             selectionRect = .zero
@@ -203,46 +208,37 @@ final class CaptureOverlayViewModel: ObservableObject {
             return
         }
 
-        if let oldRect = oldSelectionRect, !regions.isEmpty {
-            let oldOriginPxX = Double(floor(oldRect.minX * sx))
-            let oldOriginPxY = Double(floor(oldRect.minY * sy))
-            let deltaX = oldOriginPxX - Double(newPxRect.minX)
-            let deltaY = oldOriginPxY - Double(newPxRect.minY)
-            let cropBounds = CGRect(x: 0, y: 0, width: cropped.width, height: cropped.height)
-
-            var shifted: [RedactionRegion] = []
-            for var r in regions {
-                let moved = CGRect(
-                    x: r.rect.x + deltaX,
-                    y: r.rect.y + deltaY,
-                    width: r.rect.width,
-                    height: r.rect.height
-                ).intersection(cropBounds)
-                if !moved.isNull && moved.width >= 6 && moved.height >= 6 {
-                    r.rect = PixelRect(
-                        x: moved.minX,
-                        y: moved.minY,
-                        width: moved.width,
-                        height: moved.height
-                    )
-                    shifted.append(r)
-                }
-            }
-            self.regions = shifted
-            self.undoStack = []
-        } else if oldSelectionRect == nil {
-            self.regions = []
-            self.undoStack = []
+        ocrTask?.cancel()
+        ocrTask = nil
+        cropGeneration &+= 1
+        if oldSelectionRect == nil {
+            fullScreenRegions = []
+            undoStack = []
         }
+        currentCropPixelRect = newPxRect
 
         self.cropImage = cropped
         self.detectedSensitiveBlocks = []
         self.phase = .annotating
+        syncProjectedRegionsToCurrentCrop()
         recomputeCropRedaction()
         runOfflineCropOCR(cropped)
     }
 
+    private func syncProjectedRegionsToCurrentCrop() {
+        let cropBounds = CGRect(x: 0, y: 0, width: currentCropPixelRect.width, height: currentCropPixelRect.height)
+        regions = fullScreenRegions.compactMap { region in
+            let projected = region.rect.cgRect.offsetBy(dx: -currentCropPixelRect.minX, dy: -currentCropPixelRect.minY)
+                .intersection(cropBounds)
+            guard !projected.isNull, projected.width >= 4, projected.height >= 4 else { return nil }
+            var copy = region
+            copy.rect = PixelRect(x: projected.minX, y: projected.minY, width: projected.width, height: projected.height)
+            return copy
+        }
+    }
+
     func resetSelection() {
+        cancelPendingTasks()
         phase = .selecting
         selectionRect = .zero
         resizeOriginRect = nil
@@ -250,7 +246,9 @@ final class CaptureOverlayViewModel: ObservableObject {
         cropImage = nil
         renderedCropImage = nil
         regions = []
+        fullScreenRegions = []
         undoStack = []
+        currentCropPixelRect = .zero
         detectedSensitiveBlocks = []
         dragMaskStart = nil
         dragMaskCurrent = nil
@@ -279,36 +277,40 @@ final class CaptureOverlayViewModel: ObservableObject {
             height: max(6.0, ceil(Double(y1 - y0) * scaleY))
         )
 
-        undoStack.append(regions)
-        regions.append(
-            RedactionRegion(
-                rect: pxRect,
+        let full = RedactionRegion(
+                rect: PixelRect(x: pxRect.x + Double(currentCropPixelRect.minX), y: pxRect.y + Double(currentCropPixelRect.minY), width: pxRect.width, height: pxRect.height),
                 style: activeStyle,
                 decoyCategory: activeDecoyCategory,
                 renderSeed: CSPRNG.randomUInt64()
-            )
         )
+        undoStack.append(fullScreenRegions)
+        fullScreenRegions.append(full)
+        syncProjectedRegionsToCurrentCrop()
         recomputeCropRedaction()
     }
 
     func switchStyle(_ style: RedactionStyle) {
         activeStyle = style
-        guard !regions.isEmpty else { return }
-        undoStack.append(regions)
-        for idx in regions.indices {
-            regions[idx].style = style
+        guard !fullScreenRegions.isEmpty else { return }
+        undoStack.append(fullScreenRegions)
+        for idx in fullScreenRegions.indices {
+            fullScreenRegions[idx].style = style
         }
+        syncProjectedRegionsToCurrentCrop()
         recomputeCropRedaction()
     }
 
     func redactAllDetectedSensitive() {
         let targets = detectedSensitiveBlocks.filter { !isBlockCovered($0) }
         guard !targets.isEmpty else { return }
-        undoStack.append(regions)
+        undoStack.append(fullScreenRegions)
         for block in targets {
-            regions.append(
+            var full = block.rect
+            full.x += Double(currentCropPixelRect.minX)
+            full.y += Double(currentCropPixelRect.minY)
+            fullScreenRegions.append(
                 RedactionRegion(
-                    rect: block.rect,
+                    rect: full,
                     style: activeStyle,
                     decoyCategory: activeDecoyCategory,
                     renderSeed: CSPRNG.randomUInt64(),
@@ -316,28 +318,41 @@ final class CaptureOverlayViewModel: ObservableObject {
                 )
             )
         }
+        syncProjectedRegionsToCurrentCrop()
         recomputeCropRedaction()
     }
 
     func redactSingleBlock(_ block: DetectedTextBlock) {
         guard !isBlockCovered(block) else { return }
-        undoStack.append(regions)
-        regions.append(
+        undoStack.append(fullScreenRegions)
+        var full = block.rect
+        full.x += Double(currentCropPixelRect.minX)
+        full.y += Double(currentCropPixelRect.minY)
+        fullScreenRegions.append(
             RedactionRegion(
-                rect: block.rect,
+                rect: full,
                 style: activeStyle,
                 decoyCategory: activeDecoyCategory,
                 renderSeed: CSPRNG.randomUInt64(),
                 detectedTag: block.sensitiveType?.rawValue
             )
         )
+        syncProjectedRegionsToCurrentCrop()
         recomputeCropRedaction()
     }
 
     func undo() {
         guard let prev = undoStack.popLast() else { return }
-        regions = prev
+        fullScreenRegions = prev
+        syncProjectedRegionsToCurrentCrop()
         recomputeCropRedaction()
+    }
+
+    func cancelPendingTasks() {
+        ocrTask?.cancel()
+        ocrTask = nil
+        cropGeneration &+= 1
+        isScanningOCR = false
     }
 
     func triggerCopy() {
@@ -381,18 +396,22 @@ final class CaptureOverlayViewModel: ObservableObject {
     }
 
     private func runOfflineCropOCR(_ crop: CGImage) {
+        ocrTask?.cancel()
+        let gen = cropGeneration
         isScanningOCR = true
-        Task {
+        ocrTask = Task { [weak self] in
+            guard let self else { return }
             do {
                 let blocks = try await VisionSensitiveRadar.scanImage(crop)
                 let sensitive = blocks.filter { $0.sensitiveType != nil }
                 await MainActor.run {
-                    guard self.cropImage === crop else { return }
+                    guard !Task.isCancelled, self.cropGeneration == gen, self.cropImage === crop else { return }
                     self.detectedSensitiveBlocks = sensitive
                     self.isScanningOCR = false
                 }
             } catch {
                 await MainActor.run {
+                    guard !Task.isCancelled, self.cropGeneration == gen else { return }
                     self.isScanningOCR = false
                 }
             }
@@ -573,12 +592,6 @@ private struct CaptureOverlayView: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .onAppear {
-            NSCursor.crosshair.push()
-        }
-        .onDisappear {
-            NSCursor.pop()
-        }
     }
 
     private func resizeHandlePoint(for handle: SelectionHandle) -> CGPoint {

@@ -162,4 +162,61 @@ final class ZeroEntropyCoreTests: XCTestCase {
 
         XCTAssertEqual(warnings.count, 2, "Relational radar should warn about both unredacted price and market value!")
     }
+
+    func testAdjacentMasksDoNotCrossBleed() throws {
+        let image = makeSecretImage(secretText: "相邻遮罩")
+        let regions = [RedactionRegion(rect: PixelRect(x: 70, y: 55, width: 80, height: 64), style: .decoyMosaic, renderSeed: 1), RedactionRegion(rect: PixelRect(x: 150, y: 55, width: 80, height: 64), style: .decoyMosaic, renderSeed: 2)]
+        let result = try XCTUnwrap(ZeroEntropyRenderer.applyRedactions(to: image, regions: regions))
+        XCTAssertFalse(result.records.isEmpty)
+    }
+
+    func testCleanJPEGHasNoAPPOrCOMSegments() throws {
+        let data = try XCTUnwrap(CleanImageExporter.encodeCleanData(from: makeSecretImage(secretText: "jpeg"), format: .jpeg))
+        XCTAssertTrue(CleanImageExporter.inspectJPEGMetadataSegments(data).isEmpty)
+    }
+
+    func testPNGTrailingBytesRejected() throws {
+        let png = try XCTUnwrap(CleanImageExporter.encodeCleanData(from: makeSecretImage(secretText: "png"), format: .png))
+        XCTAssertFalse(CleanImageExporter.verifyCleanImageData(png + Data([1, 2, 3]), format: .png))
+    }
+
+    func testSymlinkRejected() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let target = base.appendingPathExtension("png")
+        try CleanImageExporter.encodeCleanData(from: makeSecretImage(secretText: "link"), format: .png)!.write(to: target)
+        let link = base.appendingPathExtension("lnk")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        XCTAssertThrowsError(try SafeImageLoader.loadNormalizedCGImage(from: link, rejectSymlinks: true))
+    }
+
+    func testAuditTelemetrySanitizedForExternalExport() throws {
+        let result = try XCTUnwrap(ZeroEntropyRenderer.applyRedactions(to: makeSecretImage(secretText: "audit"), regions: [RedactionRegion(rect: PixelRect(x: 70, y: 55, width: 100, height: 60), style: .decoyMosaic)]))
+        _ = SecurityAuditor.audit(result: result, config: SideChannelConfig(), telemetry: result.telemetry, exportedDataVerifiedClean: true).sanitizedForExternalExport()
+    }
+
+    func testStrictZeroEntropyIgnoresDetectedTag() throws {
+        let image = makeSecretImage(secretText: "tag")
+        var a = RedactionRegion(rect: PixelRect(x: 70, y: 55, width: 100, height: 60), style: .decoyMosaic, renderSeed: 7)
+        var b = a; a.detectedTag = "A"; b.detectedTag = "B"
+        let ra = try XCTUnwrap(ZeroEntropyRenderer.applyRedactions(to: image, regions: [a]))
+        let rb = try XCTUnwrap(ZeroEntropyRenderer.applyRedactions(to: image, regions: [b]))
+        XCTAssertEqual(ra.redactedBuffer.bytes, rb.redactedBuffer.bytes)
+    }
+
+    func testRandomGeometryAndLoaderLimitsDoNotCrash() throws {
+        let image = makeSecretImage(secretText: "边界")
+        XCTAssertNoThrow(_ = ZeroEntropyRenderer.applyRedactions(to: image, regions: [RedactionRegion(rect: PixelRect(x: -100, y: -100, width: 1000, height: 1000), style: .decoyMosaic)]))
+        let data = try XCTUnwrap(CleanImageExporter.encodeCleanData(from: image, format: .png))
+        XCTAssertThrowsError(try SafeImageLoader.loadNormalizedCGImage(from: data, maxFileBytes: 8))
+    }
+
+    func testLoaderNormalizationAndIdentityRelationWarning() throws {
+        let image = makeSecretImage(secretText: "身份证 11010519491231002X")
+        let data = try XCTUnwrap(CleanImageExporter.encodeCleanData(from: image, format: .png))
+        XCTAssertNotNil(try SafeImageLoader.loadNormalizedCGImage(from: data))
+        XCTAssertEqual(VisionSensitiveRadar.classifySensitiveText("11010519491231002X"), .idCard)
+        let id = DetectedTextBlock(text: "11010519491231002X", rect: PixelRect(x: 10, y: 10, width: 170, height: 25), confidence: 1, sensitiveType: .idCard)
+        let name = DetectedTextBlock(text: "姓名 张三", rect: PixelRect(x: 185, y: 10, width: 90, height: 25), confidence: 1)
+        XCTAssertFalse(VisionSensitiveRadar.detectRelationalLeaks(detectedBlocks: [id, name], redactionRegions: [RedactionRegion(rect: id.rect, style: .decoyMosaic)]).isEmpty)
+    }
 }

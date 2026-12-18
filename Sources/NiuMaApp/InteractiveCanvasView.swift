@@ -84,7 +84,7 @@ struct InteractiveCanvasView: View {
                             if !state.isPeekingOriginal {
                                 ForEach(state.regions) { region in
                                     let record = state.lastRecords.first { $0.regionID == region.id }
-                                    let effective = record?.effectiveRect ?? region.rect
+                                    let effective = (state.movingRegionID == region.id || state.resizingRegionID == region.id) ? region.rect : (record?.effectiveRect ?? region.rect)
                                     let isSelected = state.selectedRegionID == region.id
                                     let hasEdgeBleed = record?.edgeBleedDetected ?? false
 
@@ -107,10 +107,11 @@ struct InteractiveCanvasView: View {
                                             .onTapGesture {
                                                 state.selectedRegionID = region.id
                                             }
-                                            .gesture(
+                                            .highPriorityGesture(
                                                 DragGesture(minimumDistance: 3)
                                                     .onChanged { value in
                                                         if state.movingRegionID != region.id {
+                                                            state.beginInteractiveRegionTransform()
                                                             state.movingRegionID = region.id
                                                             state.movingOriginRect = region.rect
                                                             state.selectedRegionID = region.id
@@ -124,12 +125,13 @@ struct InteractiveCanvasView: View {
                                                                 width: origin.width,
                                                                 height: origin.height
                                                             )
-                                                            state.updateRegionRect(id: region.id, newRect: moved, recordUndo: false)
+                                                            state.updateRegionRect(id: region.id, newRect: moved, recordUndo: false, deferRender: true)
                                                         }
                                                     }
                                                     .onEnded { _ in
                                                         state.movingRegionID = nil
                                                         state.movingOriginRect = nil
+                                                        state.commitInteractiveRegionTransform()
                                                     }
                                             )
 
@@ -138,6 +140,8 @@ struct InteractiveCanvasView: View {
                                             // 4 Porcelain-rimmed corner resize knobs
                                             resizeHandle(region: region, corner: .topLeft, imgW: imgW, imgH: imgH, scale: scale)
                                                 .position(x: 0, y: 0)
+                                            resizeHandle(region: region, corner: .topRight, imgW: imgW, imgH: imgH, scale: scale)
+                                                .position(x: boxW, y: 0)
                                             resizeHandle(region: region, corner: .bottomLeft, imgW: imgW, imgH: imgH, scale: scale)
                                                 .position(x: 0, y: boxH)
                                             resizeHandle(region: region, corner: .bottomRight, imgW: imgW, imgH: imgH, scale: scale)
@@ -156,7 +160,7 @@ struct InteractiveCanvasView: View {
                                                     .shadow(color: NiuMaTheme.shadowTint.opacity(0.22), radius: 3, y: 1)
                                             }
                                             .buttonStyle(.plain)
-                                            .position(x: boxW, y: 0)
+                                            .position(x: max(10, boxW - 14), y: -13)
                                         }
                                     }
                                     .frame(width: boxW, height: boxH)
@@ -223,7 +227,9 @@ struct InteractiveCanvasView: View {
                         .gesture(
                             DragGesture(minimumDistance: 4, coordinateSpace: .local)
                                 .onChanged { value in
-                                    guard !state.isPeekingOriginal else { return }
+                                    guard !state.isPeekingOriginal,
+                                          state.movingRegionID == nil,
+                                          state.resizingRegionID == nil else { return }
                                     let clampedStart = CGPoint(
                                         x: max(0, min(imgW, value.startLocation.x / scale)),
                                         y: max(0, min(imgH, value.startLocation.y / scale))
@@ -240,7 +246,9 @@ struct InteractiveCanvasView: View {
                                         state.dragStartImagePoint = nil
                                         state.dragCurrentImagePoint = nil
                                     }
-                                    guard !state.isPeekingOriginal else { return }
+                                    guard !state.isPeekingOriginal,
+                                          state.movingRegionID == nil,
+                                          state.resizingRegionID == nil else { return }
                                     let s = CGPoint(
                                         x: max(0, min(imgW, value.startLocation.x / scale)),
                                         y: max(0, min(imgH, value.startLocation.y / scale))
@@ -292,10 +300,11 @@ struct InteractiveCanvasView: View {
             .shadow(color: NiuMaTheme.shadowTint.opacity(0.20), radius: 2, y: 1)
             .padding(4)
             .contentShape(Rectangle())
-            .gesture(
+            .highPriorityGesture(
                 DragGesture(minimumDistance: 1)
                     .onChanged { value in
                         if state.resizingRegionID != region.id {
+                            state.beginInteractiveRegionTransform()
                             state.resizingRegionID = region.id
                             state.resizingOriginRect = region.rect
                         }
@@ -335,12 +344,14 @@ struct InteractiveCanvasView: View {
                         state.updateRegionRect(
                             id: region.id,
                             newRect: PixelRect(x: x, y: y, width: w, height: h),
-                            recordUndo: false
+                            recordUndo: false,
+                            deferRender: true
                         )
                     }
                     .onEnded { _ in
                         state.resizingRegionID = nil
                         state.resizingOriginRect = nil
+                        state.commitInteractiveRegionTransform()
                     }
             )
     }
@@ -375,7 +386,7 @@ struct InteractiveCanvasView: View {
             x: CGFloat(block.rect.midX) * scale,
             y: CGFloat(block.rect.midY) * scale
         )
-        .help("离线雷达识别为「\(block.sensitiveType?.rawValue ?? "敏感信息")」：\(block.text)（点击立即打码）")
+        .help("离线雷达识别为「\(block.sensitiveType?.rawValue ?? "敏感信息")」（点击立即零源熵打码）")
     }
 
     private func relationalWarningOverlay(warning: RelationalLeakWarning, scale: CGFloat) -> some View {
@@ -414,6 +425,6 @@ struct InteractiveCanvasView: View {
             x: CGFloat(warning.block.rect.midX) * scale,
             y: CGFloat(warning.block.rect.midY) * scale
         )
-        .help(warning.reason)
+        .help("检测到关联数值/字段未打码，AI 可能交叉反推已隐藏项（点击立即打码）")
     }
 }

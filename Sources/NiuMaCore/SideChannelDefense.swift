@@ -3,23 +3,34 @@ import CoreGraphics
 
 /// Raw RGBA8 pixel buffer helper for safe, deterministic, zero-ambiguity pixel manipulation.
 public struct RGBAImageBuffer: Sendable {
+    public static let maxDimension = 16_384
+    public static let maxPixels = 64_000_000
     public let width: Int
     public let height: Int
     /// Tightly packed RGBA bytes (`width * height * 4`), row-major from top-left (y=0 at top).
     public var bytes: [UInt8]
 
     public init(width: Int, height: Int, bytes: [UInt8]) {
-        self.width = width
-        self.height = height
-        self.bytes = bytes
+        if let valid = RGBAImageBuffer(validatingWidth: width, height: height, bytes: bytes) { self = valid }
+        else { self.width = 0; self.height = 0; self.bytes = [] }
+    }
+    public init?(validatingWidth width: Int, height: Int, bytes: [UInt8]) {
+        let (pixels, po) = width.multipliedReportingOverflow(by: height)
+        let (count, bo) = pixels.multipliedReportingOverflow(by: 4)
+        guard width > 0, height > 0, width <= Self.maxDimension, height <= Self.maxDimension,
+              !po, pixels <= Self.maxPixels, !bo, bytes.count >= count else { return nil }
+        self.width = width; self.height = height; self.bytes = Array(bytes.prefix(count))
     }
 
     public init?(cgImage: CGImage) {
         let w = cgImage.width
         let h = cgImage.height
-        guard w > 0, h > 0 else { return nil }
-        let bytesPerRow = w * 4
-        var buffer = [UInt8](repeating: 0, count: bytesPerRow * h)
+        let (pixels, po) = w.multipliedReportingOverflow(by: h)
+        let (bytesPerRow, ro) = w.multipliedReportingOverflow(by: 4)
+        let (count, bo) = bytesPerRow.multipliedReportingOverflow(by: h)
+        guard w > 0, h > 0, w <= Self.maxDimension, h <= Self.maxDimension,
+              !po, pixels <= Self.maxPixels, !ro, !bo else { return nil }
+        var buffer = [UInt8](repeating: 0, count: count)
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
 
@@ -45,7 +56,9 @@ public struct RGBAImageBuffer: Sendable {
     }
 
     public func makeCGImage() -> CGImage? {
-        let bytesPerRow = width * 4
+        let (bytesPerRow, ro) = width.multipliedReportingOverflow(by: 4)
+        let (count, bo) = bytesPerRow.multipliedReportingOverflow(by: height)
+        guard width > 0, height > 0, !ro, !bo, bytes.count >= count else { return nil }
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         // Force opaque sRGB output (alpha stripped/255) so zero alpha-channel side channels exist
         let bitmapInfo = CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
@@ -68,9 +81,11 @@ public struct RGBAImageBuffer: Sendable {
 
     @inline(__always)
     public func pixel(x: Int, y: Int) -> RGBColor {
+        guard width > 0, height > 0 else { return RGBColor(r: 0, g: 0, b: 0) }
         let cx = max(0, min(width - 1, x))
         let cy = max(0, min(height - 1, y))
         let idx = (cy * width + cx) * 4
+        guard idx >= 0, idx + 3 < bytes.count else { return RGBColor(r: 0, g: 0, b: 0) }
         return RGBColor(r: bytes[idx], g: bytes[idx + 1], b: bytes[idx + 2])
     }
 
@@ -78,6 +93,7 @@ public struct RGBAImageBuffer: Sendable {
     public mutating func setOpaquePixel(x: Int, y: Int, color: RGBColor) {
         guard x >= 0, x < width, y >= 0, y < height else { return }
         let idx = (y * width + x) * 4
+        guard idx >= 0, idx + 3 < bytes.count else { return }
         bytes[idx] = color.r
         bytes[idx + 1] = color.g
         bytes[idx + 2] = color.b
@@ -102,6 +118,14 @@ public enum SideChannelDefense {
         config: SideChannelConfig,
         rng: inout SeededGenerator
     ) -> (effectiveRect: PixelRect, horizontalPaddingAdded: Double) {
+        let detailed = computeEffectiveRectDetailed(userRect: userRect, imageWidth: imageWidth, imageHeight: imageHeight, config: config, rng: &rng)
+        return (detailed.effectiveRect, detailed.horizontalPaddingAdded)
+    }
+
+    public static func computeEffectiveRectDetailed(
+        userRect: PixelRect, imageWidth: Int, imageHeight: Int, config: SideChannelConfig, rng: inout SeededGenerator
+    ) -> (effectiveRect: PixelRect, horizontalPaddingAdded: Double, lengthProtectionComplete: Bool) {
+        guard imageWidth > 0, imageHeight > 0 else { return (PixelRect(x: 0, y: 0, width: 0, height: 0), 0, false) }
         let maxHalo = Double(max(0, config.haloGuardPixels))
         // Proportion-safe halo: preserves full halo on normal/Retina text while avoiding eating
         // adjacent lines or preceding labels on compact 1x chat screenshots.
@@ -136,7 +160,7 @@ public enum SideChannelDefense {
 
         let raw = PixelRect(x: x, y: y, width: w, height: h)
         let clamped = raw.clamped(toWidth: imageWidth, height: imageHeight)
-        return (clamped, extraHorizontal)
+        return (clamped, extraHorizontal, clamped.width >= min(w, Double(imageWidth)))
     }
 
     /// Samples ONLY pixels STRICTLY OUTSIDE `excludingRect` (a ring 2...6px beyond the mask boundary).
@@ -144,7 +168,8 @@ public enum SideChannelDefense {
     /// Uses quantized color-histogram mode to isolate the dominant UI background color and ignore adjacent text strokes.
     public static func sampleOuterPerimeterPalette(
         from buffer: RGBAImageBuffer,
-        excludingRect: PixelRect
+        excludingRect: PixelRect,
+        excludingAllRects: [PixelRect] = []
     ) -> PerimeterPalette {
         let minX = Int(floor(excludingRect.x))
         let minY = Int(floor(excludingRect.y))
@@ -159,6 +184,7 @@ public enum SideChannelDefense {
             guard x >= 0, x < buffer.width, y >= 0, y < buffer.height else { return }
             // Hard safety assertion: NEVER sample inside excludingRect
             if x >= minX && x < maxX && y >= minY && y < maxY { return }
+            if excludingAllRects.contains(where: { x >= Int(floor($0.x)) && x < Int(ceil($0.maxX)) && y >= Int(floor($0.y)) && y < Int(ceil($0.maxY)) }) { return }
             let c = buffer.pixel(x: x, y: y)
             // Quantize to 16-level buckets (4 bits per channel) to find dominant background cluster
             let key = ((Int(c.r) >> 4) << 8) | ((Int(c.g) >> 4) << 4) | (Int(c.b) >> 4)
@@ -243,19 +269,9 @@ public enum SideChannelDefense {
             }
         }
 
-        // Check immediate 1px perimeter around top, bottom, left, right
-        if minX < maxX {
-            for x in max(0, minX)..<min(buffer.width, maxX) {
-                check(x: x, y: minY - 1)
-                check(x: x, y: maxY)
-            }
-        }
-        if minY < maxY {
-            for y in max(0, minY)..<min(buffer.height, maxY) {
-                check(x: minX - 1, y: y)
-                check(x: maxX, y: y)
-            }
-        }
+        for y in (minY - 2)...(maxY + 1) { for x in (minX - 2)...(maxX + 1) {
+            if x < minX || x >= maxX || y < minY || y >= maxY { check(x: x, y: y) }
+        }}
 
         guard totalSamples > 0 else { return (false, 0) }
         let ratio = Double(highContrastSamples) / Double(totalSamples)
@@ -299,18 +315,9 @@ public enum SideChannelDefense {
             }
         }
 
-        if minX < maxX {
-            for x in max(0, minX)..<min(buffer.width, maxX) {
-                check(x: x, y: minY - 1)
-                check(x: x, y: maxY)
-            }
-        }
-        if minY < maxY {
-            for y in max(0, minY)..<min(buffer.height, maxY) {
-                check(x: minX - 1, y: y)
-                check(x: maxX, y: y)
-            }
-        }
+        for y in (minY - 2)...(maxY + 1) { for x in (minX - 2)...(maxX + 1) {
+            if x < minX || x >= maxX || y < minY || y >= maxY { check(x: x, y: y) }
+        }}
 
         guard totalSamples > 0 else { return (false, 0) }
         let ratio = Double(highContrastSamples) / Double(totalSamples)

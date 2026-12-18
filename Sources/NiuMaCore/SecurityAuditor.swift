@@ -8,21 +8,27 @@ public enum SecurityAuditor {
     public static func audit(
         result: RedactionResult,
         config: SideChannelConfig,
-        relationalWarnings: [RelationalLeakWarning] = []
+        relationalWarnings: [RelationalLeakWarning] = [],
+        telemetry: RedactionVerificationTelemetry? = nil,
+        exportedDataVerifiedClean: Bool? = nil
     ) -> SecurityAuditReport {
+        let effectiveTelemetry = telemetry ?? result.telemetry
         let total = result.records.count
         let edgeBleedWarnings = result.records.filter { $0.edgeBleedDetected }.count
         let relCount = relationalWarnings.count
 
         // Because ZeroEntropyRenderer NEVER passes original interior pixels to synthesizePatch
         // and performs direct opaque overwrite (alpha = 255), mathematical survival & mutual information are strictly 0.
-        let survivalPercent = 0.0
-        let miBits = 0.0
+        let survivalPercent = (!effectiveTelemetry.buffersDimensionMatched || !effectiveTelemetry.allOpaqueAlphaVerified) ? 100.0 : effectiveTelemetry.measuredUnoverwrittenPercent
+        let miBits = (effectiveTelemetry.dataFlowIsolationVerified && effectiveTelemetry.unoverwrittenPixelCount == 0) ? 0.0 : effectiveTelemetry.measuredDiscretizedMIBits
 
         let grade: String
         let summary: String
 
-        if total == 0 {
+        if !effectiveTelemetry.buffersDimensionMatched || !effectiveTelemetry.allOpaqueAlphaVerified || effectiveTelemetry.unoverwrittenPixelCount > 0 {
+            grade = "❌ 校验异常"
+            summary = "缓冲区尺寸或不透明覆盖校验未通过。"
+        } else if total == 0 {
             grade = "👇 拖个框试试"
             summary = "在画布上拖个框，或点下方雷达一键灭掉全部敏感词。"
         } else if config.lengthPaddingEnabled && config.haloGuardPixels >= 4 && config.stripAllMetadata && edgeBleedWarnings == 0 && relCount == 0 {
@@ -47,10 +53,15 @@ public enum SecurityAuditor {
             haloGuardPixels: config.haloGuardPixels,
             edgeBleedWarningCount: edgeBleedWarnings,
             relationalWarningCount: relCount,
-            metadataStripped: config.stripAllMetadata,
+            metadataStripped: exportedDataVerifiedClean ?? config.stripAllMetadata,
             records: result.records,
             securityGrade: grade,
-            summary: summary
+            summary: summary,
+            measuredEmpiricalMIBits: effectiveTelemetry.measuredDiscretizedMIBits,
+            measuredMaxCorrelation: effectiveTelemetry.maxEmpiricalLuminanceCorrelation,
+            metadataStripRequested: config.stripAllMetadata,
+            metadataStrippedVerified: exportedDataVerifiedClean ?? false,
+            dataFlowIsolationVerified: effectiveTelemetry.dataFlowIsolationVerified
         )
     }
 
@@ -63,10 +74,15 @@ public enum SecurityAuditor {
         redacted: RGBAImageBuffer,
         in rect: PixelRect
     ) -> Double {
+        guard rect.x.isFinite, rect.y.isFinite, rect.width.isFinite, rect.height.isFinite,
+              rect.width > 0, rect.height > 0,
+              original.width == redacted.width, original.height == redacted.height,
+              original.width > 0, original.height > 0 else { return 0 }
         let minX = max(0, Int(floor(rect.x)))
         let minY = max(0, Int(floor(rect.y)))
         let maxX = min(original.width, Int(ceil(rect.maxX)))
         let maxY = min(original.height, Int(ceil(rect.maxY)))
+        guard minX < maxX, minY < maxY else { return 0 }
 
         var xs: [Double] = []
         var ys: [Double] = []

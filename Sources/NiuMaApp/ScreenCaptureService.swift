@@ -2,6 +2,8 @@ import Foundation
 import AppKit
 import CoreGraphics
 import ScreenCaptureKit
+import NiuMaCore
+import Darwin
 
 /// Captured full-screen frame bound to the exact macOS display under the user's cursor.
 struct FullScreenCaptureResult: @unchecked Sendable {
@@ -53,11 +55,11 @@ enum ScreenCaptureService {
         // Primary path: Apple ScreenCaptureKit (macOS 14+, checks live TCC state directly)
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            if let scDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first {
+            guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else { return nil }
                 let filter = SCContentFilter(display: scDisplay, excludingWindows: [])
                 let config = SCStreamConfiguration()
-                config.width = Int(round(screenFrame.width * scaleFactor))
-                config.height = Int(round(screenFrame.height * scaleFactor))
+                config.width = max(1, Int(round(screenFrame.width * scaleFactor)))
+                config.height = max(1, Int(round(screenFrame.height * scaleFactor)))
                 config.scalesToFit = false
                 config.showsCursor = false
 
@@ -71,20 +73,21 @@ enum ScreenCaptureService {
                     backingScaleFactor: scaleFactor,
                     displayID: displayID
                 )
-            }
         } catch {
             // Permission not granted yet or stale ad-hoc signature -> return nil so controller handles gracefully
             return nil
         }
 
-        return nil
     }
 
     /// Native macOS interactive crosshair region capture (`screencapture -i -x`).
     /// Works seamlessly even BEFORE the user grants Screen Recording permission!
     static func captureInteractiveRegion() async -> CGImage? {
-        let tmpDir = FileManager.default.temporaryDirectory
-        let tmpFile = tmpDir.appendingPathComponent("niumasaike-cap-\(UUID().uuidString).png")
+        let base = NSTemporaryDirectory()
+        var template = Array((base + "/niumasaike-cap-XXXXXX").utf8) + [0]
+        guard let dirPtr = template.withUnsafeMutableBufferPointer({ mkdtemp($0.baseAddress) }), let dirPath = String(validatingCString: dirPtr) else { return nil }
+        let privateDir = URL(fileURLWithPath: dirPath, isDirectory: true)
+        let tmpFile = privateDir.appendingPathComponent("capture.png")
 
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -100,14 +103,11 @@ enum ScreenCaptureService {
                     return
                 }
 
-                defer {
-                    try? FileManager.default.removeItem(at: tmpFile)
-                }
+                defer { try? FileManager.default.removeItem(at: privateDir) }
 
                 guard proc.terminationStatus == 0,
                       FileManager.default.fileExists(atPath: tmpFile.path),
-                      let src = CGImageSourceCreateWithURL(tmpFile as CFURL, nil),
-                      let cgImage = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+                      let cgImage = try? SafeImageLoader.loadNormalizedCGImage(from: tmpFile, rejectSymlinks: true) else {
                     continuation.resume(returning: nil)
                     return
                 }
@@ -120,19 +120,19 @@ enum ScreenCaptureService {
     /// Reads an image from the macOS system clipboard (`NSPasteboard.general`).
     static func readImageFromClipboard() -> CGImage? {
         let pb = NSPasteboard.general
-        if let pngData = pb.data(forType: .png),
-           let src = CGImageSourceCreateWithData(pngData as CFData, nil),
-           let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+        if let pngData = pb.data(forType: .png), pngData.count <= 100_000_000,
+           let cg = try? SafeImageLoader.loadNormalizedCGImage(from: pngData) {
             return cg
         }
-        if let tiffData = pb.data(forType: .tiff),
-           let src = CGImageSourceCreateWithData(tiffData as CFData, nil),
-           let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+        if let tiffData = pb.data(forType: .tiff), tiffData.count <= 100_000_000,
+           let cg = try? SafeImageLoader.loadNormalizedCGImage(from: tiffData) {
             return cg
         }
         if let img = NSImage(pasteboard: pb) {
+            guard img.size.width * img.size.height <= 64_000_000 else { return nil }
             var rect = CGRect(origin: .zero, size: img.size)
-            return img.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+            guard let cg = img.cgImage(forProposedRect: &rect, context: nil, hints: nil), RGBAImageBuffer(cgImage: cg) != nil else { return nil }
+            return cg
         }
         return nil
     }
@@ -140,14 +140,21 @@ enum ScreenCaptureService {
     /// Writes clean metadata-free PNG bytes directly to the system clipboard so pasting into WeChat/Feishu/Slack
     /// carries ZERO metadata and ZERO residual pixels.
     static func writeCleanPNGToClipboard(_ pngData: Data) {
+        var cleanData = pngData
+        if !CleanImageExporter.verifyCleanImageData(pngData, format: .png),
+           let cg = try? SafeImageLoader.loadNormalizedCGImage(from: pngData),
+           let encoded = CleanImageExporter.encodeCleanData(from: cg, format: .png, stripMetadata: true) {
+            cleanData = encoded
+        } else if !CleanImageExporter.verifyCleanImageData(pngData, format: .png) {
+            return
+        }
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setData(pngData, forType: .png)
+        pb.setData(cleanData, forType: .png)
     }
 
     /// Loads a CGImage from any local image file URL.
     nonisolated static func loadImage(from url: URL) -> CGImage? {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(src, 0, nil)
+        try? SafeImageLoader.loadNormalizedCGImage(from: url, rejectSymlinks: true)
     }
 }

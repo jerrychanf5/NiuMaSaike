@@ -6,6 +6,7 @@ import AppKit
 /// and native keyboard shortcuts (Cmd+V, Cmd+C, Cmd+O, Cmd+S, Cmd+Z, Cmd+Shift+4, Backspace).
 @main
 struct NiuMaSaikeApp: App {
+    @MainActor private static var didRegisterGlobalHotKey = false
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var appState = AppState()
     @Environment(\.openWindow) private var openWindow
@@ -61,14 +62,18 @@ struct NiuMaSaikeApp: App {
 
             CommandGroup(replacing: .pasteboard) {
                 Button("粘贴剪贴板图片") {
-                    appState.importFromClipboard()
+                    if !(NSApp.keyWindow?.firstResponder is NSText) {
+                        appState.importFromClipboard()
+                    } else {
+                        NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                    }
                 }
                 .keyboardShortcut("v", modifiers: .command)
 
                 Button("复制零残留纯净图片") {
                     appState.copyCleanImageToClipboard()
                 }
-                .keyboardShortcut("c", modifiers: .command)
+                .keyboardShortcut("c", modifiers: [.command, .shift])
                 .disabled(appState.renderedImage == nil)
 
                 Divider()
@@ -99,13 +104,17 @@ struct NiuMaSaikeApp: App {
 
     private func wireAppCallbacksAndHotKey() {
         let state = appState
+        appDelegate.appState = appState
         state.openMainStudioWindow = {
             NSApp.unhide(nil)
             NSApp.activate(ignoringOtherApps: true)
             openWindow(id: "main-studio")
         }
-        GlobalHotKeyManager.shared.registerCaptureHotKey {
-            state.captureFromScreen()
+        if !Self.didRegisterGlobalHotKey {
+            Self.didRegisterGlobalHotKey = true
+            GlobalHotKeyManager.shared.registerCaptureHotKey {
+                state.captureFromScreen()
+            }
         }
     }
 
@@ -119,6 +128,8 @@ struct NiuMaSaikeApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var appState: AppState?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         if let appIcon = AssetLoader.loadNSImage(named: "AppIcon-1024") {
@@ -130,5 +141,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         // Stay resident in the macOS Menu Bar when the main studio window is closed!
         return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let s = appState, s.sourceImage != nil, s.hasUnsavedChanges, !s.regions.isEmpty else {
+            return .terminateNow
+        }
+        let alert = NSAlert()
+        alert.messageText = "放弃未导出修改？"
+        alert.informativeText = "当前图片仍有未导出的遮罩修改。"
+        alert.addButton(withTitle: "放弃修改")
+        alert.addButton(withTitle: "取消")
+        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
     }
 }

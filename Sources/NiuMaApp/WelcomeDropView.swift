@@ -219,6 +219,34 @@ struct WelcomeDropView: View {
                                     .stroke(NiuMaTheme.borderHairline.opacity(0.8), lineWidth: 0.75)
                             )
                             .frame(maxWidth: 320, alignment: .leading)
+
+                        if !ScreenCaptureService.hasScreenRecordingPermission {
+                            Button {
+                                ScreenCaptureService.requestScreenRecordingPermission()
+                                if let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                                    NSWorkspace.shared.open(settingsURL)
+                                }
+                            } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: "lock.shield")
+                                        .font(.system(size: 12, weight: .medium))
+                                    Text("尚未授予屏幕录制权限 · 点此前往系统设置开启")
+                                        .font(.system(size: 12, weight: .medium))
+                                }
+                                .foregroundColor(NiuMaTheme.alertInk)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(NiuMaTheme.alertWash)
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .stroke(NiuMaTheme.alertBorder, lineWidth: 0.75)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .frame(maxWidth: 320, alignment: .leading)
+                        }
                     }
                     .frame(maxWidth: 440, alignment: .leading)
                 }

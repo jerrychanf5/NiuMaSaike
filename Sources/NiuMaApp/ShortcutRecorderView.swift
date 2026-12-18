@@ -10,6 +10,8 @@ final class ShortcutRecorderController: ObservableObject {
 
     private var keyMonitor: Any?
     private var clearHintTask: Task<Void, Never>?
+    private var pauseToken: UUID?
+    private var notificationObservers: [NSObjectProtocol] = []
 
     func toggleRecording() {
         if isRecording {
@@ -23,7 +25,13 @@ final class ShortcutRecorderController: ObservableObject {
         stopRecording(resumeHotKey: false)
         isRecording = true
         validationHint = nil
-        GlobalHotKeyManager.shared.pauseForRecording()
+        pauseToken = GlobalHotKeyManager.shared.beginRecordingPause()
+        let center = NotificationCenter.default
+        notificationObservers = [
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.stopRecording(resumeHotKey: true) } },
+            center.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.stopRecording(resumeHotKey: true) } },
+            center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.stopRecording(resumeHotKey: true) } }
+        ]
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
@@ -54,10 +62,9 @@ final class ShortcutRecorderController: ObservableObject {
             NSEvent.removeMonitor(m)
             keyMonitor = nil
         }
+        notificationObservers.forEach { NotificationCenter.default.removeObserver($0) }; notificationObservers.removeAll()
         isRecording = false
-        if resumeHotKey {
-            GlobalHotKeyManager.shared.resumeAfterRecording()
-        }
+        if let token = pauseToken { pauseToken = nil; GlobalHotKeyManager.shared.endRecordingPause(token) }
     }
 
     private func showTemporaryHint(_ text: String) {

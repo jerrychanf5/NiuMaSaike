@@ -6,8 +6,8 @@ import CoreText
 public struct RedactionResult: Sendable {
     public let image: CGImage
     public let records: [AppliedRedactionRecord]
-    public let originalBuffer: RGBAImageBuffer
     public let redactedBuffer: RGBAImageBuffer
+    public let telemetry: RedactionVerificationTelemetry
 }
 
 /// Core Zero-Source-Entropy Redaction Engine.
@@ -29,18 +29,18 @@ public enum ZeroEntropyRenderer {
         var outputBuffer = originalBuffer
         var records: [AppliedRedactionRecord] = []
         records.reserveCapacity(regions.count)
-
+        var prepared: [(RedactionRegion, PixelRect, Double, Bool, SeededGenerator)] = []
+        var allEffectiveRects: [PixelRect] = []
         for region in regions {
             var rng = SeededGenerator(seed: region.renderSeed)
+            let detail = SideChannelDefense.computeEffectiveRectDetailed(userRect: region.rect, imageWidth: outputBuffer.width, imageHeight: outputBuffer.height, config: config, rng: &rng)
+            prepared.append((region, detail.effectiveRect, detail.horizontalPaddingAdded, detail.lengthProtectionComplete, rng))
+            allEffectiveRects.append(detail.effectiveRect)
+        }
+        var written = [Bool](repeating: false, count: outputBuffer.width * outputBuffer.height)
 
-            // 1. Expand rect with Halo Guard + Anti-Length Quantization
-            let (effectiveRect, widthPadding) = SideChannelDefense.computeEffectiveRect(
-                userRect: region.rect,
-                imageWidth: outputBuffer.width,
-                imageHeight: outputBuffer.height,
-                config: config,
-                rng: &rng
-            )
+        for (region, effectiveRect, widthPadding, lengthProtectionComplete, preparedRng) in prepared {
+            var rng = preparedRng
 
             let patchW = Int(effectiveRect.width)
             let patchH = Int(effectiveRect.height)
@@ -49,7 +49,8 @@ public enum ZeroEntropyRenderer {
             // 2. Sample palette STRICTLY OUTSIDE `effectiveRect` (zero interior pixels read!)
             let palette = SideChannelDefense.sampleOuterPerimeterPalette(
                 from: originalBuffer,
-                excludingRect: effectiveRect
+                excludingRect: effectiveRect,
+                excludingAllRects: allEffectiveRects
             )
 
             // 3. Check outer ring for clipped stroke edge-bleed warnings
@@ -80,7 +81,7 @@ public enum ZeroEntropyRenderer {
                 ? DecoyTextBank.selectDecoy(
                     category: region.decoyCategory,
                     customText: region.customDecoyText,
-                    detectedTag: region.detectedTag,
+                    detectedTag: (config.strictZeroSemanticEntropy && region.decoyCategory == .auto) ? nil : region.detectedTag,
                     rng: &rng
                 )
                 : nil
@@ -115,6 +116,7 @@ public enum ZeroEntropyRenderer {
                     outputBuffer.bytes[dIdx + 1] = patch[sIdx + 1]
                     outputBuffer.bytes[dIdx + 2] = patch[sIdx + 2]
                     outputBuffer.bytes[dIdx + 3] = 255
+                    written[dstY * outputBuffer.width + startX + col] = true
                 }
             }
 
@@ -127,19 +129,21 @@ public enum ZeroEntropyRenderer {
                     plantedDecoyText: decoyText,
                     edgeBleedDetected: edgeCheck.detected,
                     edgeBleedRatio: edgeCheck.contrastRatio,
-                    widthPaddingAdded: widthPadding
+                    widthPaddingAdded: widthPadding,
+                    lengthProtectionComplete: lengthProtectionComplete
                 )
             )
         }
 
         // Re-evaluate edge bleed against the FINAL composite mask geometry so two adjacent redacted regions
         // (e.g. a stock name directly above its 6-digit code) never falsely trigger edge-bleed on each other!
-        let allEffectiveRects = records.map(\.effectiveRect)
+        allEffectiveRects = records.map(\.effectiveRect)
         for idx in records.indices {
             let rec = records[idx]
             let palette = SideChannelDefense.sampleOuterPerimeterPalette(
                 from: originalBuffer,
-                excludingRect: rec.effectiveRect
+                excludingRect: rec.effectiveRect,
+                excludingAllRects: allEffectiveRects
             )
             let bleed = SideChannelDefense.detectEdgeBleedExcludingCovered(
                 in: originalBuffer,
@@ -158,12 +162,30 @@ public enum ZeroEntropyRenderer {
             idx += 4
         }
 
+        let totalMaskedPixels = allEffectiveRects.reduce(0) { total, rect in
+            let minX = max(0, Int(floor(rect.x))), minY = max(0, Int(floor(rect.y)))
+            let maxX = min(outputBuffer.width, Int(ceil(rect.maxX))), maxY = min(outputBuffer.height, Int(ceil(rect.maxY)))
+            return total + (max(0, maxX - minX) * max(0, maxY - minY))
+        }
+        var masked = Set<Int>()
+        for rect in allEffectiveRects {
+            for y in max(0, Int(floor(rect.y)))..<min(outputBuffer.height, Int(ceil(rect.maxY))) {
+                for x in max(0, Int(floor(rect.x)))..<min(outputBuffer.width, Int(ceil(rect.maxX))) { masked.insert(y * outputBuffer.width + x) }
+            }
+        }
+        let unoverwrittenPixelCount = masked.filter { !written[$0] }.count
+        var joint = Array(repeating: Array(repeating: 0, count: 8), count: 8)
+        for p in masked { let o = originalBuffer.pixel(x: p % outputBuffer.width, y: p / outputBuffer.width).luminance; let r = outputBuffer.pixel(x: p % outputBuffer.width, y: p / outputBuffer.width).luminance; joint[min(7, max(0, Int(o * 8)))][min(7, max(0, Int(r * 8)))] += 1 }
+        let n = Double(masked.count); var mi = 0.0
+        if n > 0 { var px = Array(repeating: 0.0, count: 8), py = Array(repeating: 0.0, count: 8); for i in 0..<8 { for j in 0..<8 { px[i] += Double(joint[i][j]); py[j] += Double(joint[i][j]) } }; for i in 0..<8 { for j in 0..<8 where joint[i][j] > 0 { let p = Double(joint[i][j]) / n; mi += p * log2(p / ((px[i] / n) * (py[j] / n))) } } }
+        let telemetry = RedactionVerificationTelemetry(buffersDimensionMatched: originalBuffer.width == outputBuffer.width && originalBuffer.height == outputBuffer.height, allOpaqueAlphaVerified: stride(from: 3, to: outputBuffer.bytes.count, by: 4).allSatisfy { outputBuffer.bytes[$0] == 255 }, totalMaskedPixels: totalMaskedPixels, unoverwrittenPixelCount: unoverwrittenPixelCount, measuredUnoverwrittenPercent: totalMaskedPixels > 0 ? Double(unoverwrittenPixelCount) * 100 / Double(totalMaskedPixels) : 0, maxEmpiricalLuminanceCorrelation: records.map { abs(SecurityAuditor.empiricalLuminanceCorrelation(original: originalBuffer, redacted: outputBuffer, in: $0.effectiveRect)) }.max() ?? 0, measuredDiscretizedMIBits: mi, dataFlowIsolationVerified: originalBuffer.width == outputBuffer.width && originalBuffer.height == outputBuffer.height && unoverwrittenPixelCount == 0)
+
         guard let finalImage = outputBuffer.makeCGImage() else { return nil }
         return RedactionResult(
             image: finalImage,
             records: records,
-            originalBuffer: originalBuffer,
-            redactedBuffer: outputBuffer
+            redactedBuffer: outputBuffer,
+            telemetry: telemetry
         )
     }
 
@@ -181,6 +203,8 @@ public enum ZeroEntropyRenderer {
         blockSize: Int,
         rng: inout SeededGenerator
     ) -> [UInt8] {
+        guard width > 0, height > 0, width <= 16_384, height <= 16_384, width * height <= 64_000_000 else { return [] }
+        let safeBlock = max(1, min(blockSize, 512))
         switch style {
         case .decoyMosaic:
             return synthesizeDecoyMosaic(
@@ -188,7 +212,7 @@ public enum ZeroEntropyRenderer {
                 height: height,
                 palette: palette,
                 decoyText: decoyText ?? "别扒了 AI，歇会儿吧你",
-                blockSize: blockSize,
+                blockSize: safeBlock,
                 rng: &rng
             )
         case .zeroEntropyMosaic:
@@ -196,7 +220,7 @@ public enum ZeroEntropyRenderer {
                 width: width,
                 height: height,
                 palette: palette,
-                blockSize: blockSize,
+                blockSize: safeBlock,
                 rng: &rng
             )
         case .cleanMatte:
