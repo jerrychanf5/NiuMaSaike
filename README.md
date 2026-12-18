@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/jerrychanf5/NiuMaSaike/releases/latest">
-    <img src="https://img.shields.io/badge/下载_macOS_安装包-v1.2.0_DMG_(5.2MB)-D84722?style=for-the-badge&logo=apple&logoColor=white" alt="Download v1.2.0 DMG" />
+    <img src="https://img.shields.io/badge/下载_macOS_安装包-v1.3.0_DMG_(5.4MB)-D84722?style=for-the-badge&logo=apple&logoColor=white" alt="Download v1.3.0 DMG" />
   </a>
   <a href="https://github.com/jerrychanf5/NiuMaSaike/issues">
     <img src="https://img.shields.io/badge/提建议_/_报_Bug-GitHub_Issues-168665?style=for-the-badge" alt="GitHub Issues" />
@@ -31,7 +31,7 @@
 
 ## 快速下载安装（macOS Apple Silicon）
 
-👉 前往 **[Releases 最新版本页面](https://github.com/jerrychanf5/NiuMaSaike/releases/latest)** 下载 **`NiuMaSaike-v1.2.0-macOS-arm64.dmg`**（仅 `5.2 MB`，纯原生 Swift 构建，无需任何运行库）。
+👉 前往 **[Releases 最新版本页面](https://github.com/jerrychanf5/NiuMaSaike/releases/latest)** 下载 **`NiuMaSaike-v1.3.0-macOS-arm64.dmg`**（仅 `5.4 MB`，纯原生 Swift 构建，无需任何运行库）。
 
 1. 双击 `.dmg` 镜像，将 **「牛马赛克.app」** 拖入 `Applications`（应用程序）文件夹；
 2. **首次打开提示**：由于目前为个人免费分发版（未购买商业公证证书），首次双击若提示“无法验证开发者”，请在访达中**右键点击「牛马赛克.app」→ 选择「打开」**，或在终端执行一次：
@@ -42,7 +42,7 @@
 
 ---
 
-## v1.2.0 核心亮点
+## v1.3.0 核心亮点
 
 ### 1. 两条顺手路径：随时快捷键截屏直出 & 拖图一键全灭
 - **玩法一 · 全局快捷键原位截屏打码（默认 `⌥⇧A`，支持一键自定义）**
@@ -70,6 +70,7 @@
 <p align="center">
   <img src="assets/screenshot_stamp.png" width="88%" alt="青瓷柿漆牛马像素封条" />
 </p>
+- **v1.3.0 安全与性能全面加固**：相邻多遮罩严格零串色隔离、PNG/JPEG 双格式全量剥离隐藏元数据段、5K/6K 高分屏后台异步流畅重绘、EXIF 旋转截图自动摆正与全链路防错加固。
 
 ### 3. 真实 Codex（`GPT-6.3 Astra`）双盲实测战绩
 
