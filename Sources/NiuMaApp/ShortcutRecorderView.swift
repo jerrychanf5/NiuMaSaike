@@ -135,6 +135,7 @@ struct ShortcutRecorderControl: View {
                                 lineWidth: recorder.isRecording ? 1.25 : 0.75
                             )
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help("点击后直接按下你顺手的快捷键（例如 ⌥⇧A、⌃⌘X 或 F1），按 ESC 取消")
@@ -146,6 +147,7 @@ struct ShortcutRecorderControl: View {
                         Text("恢复默认")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundColor(NiuMaTheme.inkMuted)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("恢复为默认全局快捷键 ⌥⇧A")

@@ -118,12 +118,12 @@ enum DemoSampleGenerator {
         drawText("踏马的你在说什么呢，小机灵鬼", x: 750, yTop: 314, size: 16)
 
         drawText("联系人邮箱: demo@niuma.invalid", x: 706, yTop: 392, size: 15, color: rgba(71, 85, 105))
-        drawText("联系电话: 138-0000-0000", x: 706, yTop: 424, size: 15, color: rgba(71, 85, 105))
+        drawText("联系电话: 000-0000-0000", x: 706, yTop: 424, size: 15, color: rgba(71, 85, 105))
 
         // Bottom Card: Simulated Express / Takeout Address
         fillCard(x: 36, yTop: 500, w: 1008, h: 206, radius: 18)
         drawText("模拟快递/外卖收件单", x: 64, yTop: 526, size: 20, bold: true)
-        drawText("收件人：陈牛马    手机：139-0000-0000", x: 64, yTop: 572, size: 19)
+        drawText("收件人：牛马测试    手机：000-0000-0001", x: 64, yTop: 572, size: 19)
         drawText("收货地址：虚构测试市青瓷区牛马大道88号演示大厦404室", x: 64, yTop: 614, size: 19)
         drawText("测试账户尾号：00008888    订单金额：¥289.50（虚构演示样图）", x: 64, yTop: 656, size: 17, color: rgba(100, 116, 139))
 

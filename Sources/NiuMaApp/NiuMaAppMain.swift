@@ -79,10 +79,13 @@ struct NiuMaSaikeApp: App {
                 Divider()
 
                 Button("删除选中遮罩") {
-                    appState.deleteSelectedRegion()
+                    if NSApp.keyWindow?.firstResponder is NSText {
+                        NSApp.sendAction(#selector(NSResponder.deleteBackward(_:)), to: nil, from: nil)
+                    } else {
+                        appState.deleteSelectedRegion()
+                    }
                 }
                 .keyboardShortcut(.delete, modifiers: [])
-                .disabled(appState.selectedRegionID == nil)
             }
         }
 
@@ -105,6 +108,7 @@ struct NiuMaSaikeApp: App {
     private func wireAppCallbacksAndHotKey() {
         let state = appState
         appDelegate.appState = appState
+        appDelegate.reopenMainWindow = { openWindow(id: "main-studio") }
         state.openMainStudioWindow = {
             NSApp.unhide(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -129,6 +133,7 @@ struct NiuMaSaikeApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
+    var reopenMainWindow: (() -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -141,6 +146,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         // Stay resident in the macOS Menu Bar when the main studio window is closed!
         return false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { reopenMainWindow?() }
+        NSApp.activate(ignoringOtherApps: true)
+        return true
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

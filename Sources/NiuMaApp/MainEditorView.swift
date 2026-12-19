@@ -146,7 +146,7 @@ struct MainEditorView: View {
                 .frame(width: 0.75, height: 18)
 
             Button {
-                state.isPeekingOriginal.toggle()
+                state.togglePeekOriginal()
             } label: {
                 HStack(spacing: 5) {
                     NiuMaIcon(
@@ -264,22 +264,49 @@ struct MainEditorView: View {
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
                             .strokeBorder(isSelected ? NiuMaTheme.inkPrimary.opacity(0.18) : Color.clear, lineWidth: 0.9)
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help(style.subtitle)
             }
 
-            if !state.regions.isEmpty {
+            Rectangle()
+                .fill(NiuMaTheme.borderHairline)
+                .frame(width: 0.75, height: 20)
+                .padding(.horizontal, 2)
+
+            let pending = state.sensitiveUnredactedBlocks.count
+            Button {
+                state.redactAllSensitiveBlocks()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles")
+                    Text(state.isScanningOCR ? "识图中…" : (pending > 0 ? "智能码 \(pending)" : "智能码"))
+                }
+                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                .foregroundColor(pending > 0 ? .white : NiuMaTheme.inkSecondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(pending > 0 ? NiuMaTheme.hardwareDark : NiuMaTheme.recessedSurface)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .buttonStyle(.plain)
+            .disabled(pending == 0)
+
+            if state.selectedRegionID != nil && state.regions.count > 1 {
                 Rectangle()
                     .fill(NiuMaTheme.borderHairline)
                     .frame(width: 0.75, height: 20)
                     .padding(.horizontal, 2)
 
                 Button("统一套用") {
-                    state.applyStyleToAll(state.activeStyle)
+                    state.applyStyleToAll(state.selectedRegion?.style ?? state.activeStyle)
+                    state.selectedRegionID = nil
                 }
                 .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                 .foregroundColor(NiuMaTheme.primaryAccent)
+                .contentShape(Rectangle())
                 .buttonStyle(.plain)
                 .help("将画布上全部遮罩一键切换为当前模式")
             }
@@ -299,6 +326,7 @@ struct MainEditorView: View {
                         .background(NiuMaTheme.recessedSurface)
                         .clipShape(Circle())
                 }
+                .contentShape(Rectangle())
                 .buttonStyle(.plain)
 
                 Button {
@@ -309,6 +337,7 @@ struct MainEditorView: View {
                         .foregroundColor(NiuMaTheme.inkSecondary)
                         .frame(width: 38)
                 }
+                .contentShape(Rectangle())
                 .buttonStyle(.plain)
 
                 Button {
@@ -320,6 +349,7 @@ struct MainEditorView: View {
                         .background(NiuMaTheme.recessedSurface)
                         .clipShape(Circle())
                 }
+                .contentShape(Rectangle())
                 .buttonStyle(.plain)
             }
             .foregroundColor(NiuMaTheme.inkPrimary)

@@ -64,6 +64,7 @@ struct InteractiveCanvasView: View {
                                         .stroke(NiuMaTheme.inkPrimary.opacity(0.08), lineWidth: 0.75)
                                 )
                                 .shadow(color: NiuMaTheme.shadowTint.opacity(0.12), radius: 22, y: 10)
+                                .onTapGesture { state.selectedRegionID = nil }
 
                             // Overlay 1: Surgical Glacier-Mineral Teal OCR boxes
                             if state.showOCROverlays && !state.isPeekingOriginal {
@@ -203,6 +204,19 @@ struct InteractiveCanvasView: View {
                                 .frame(width: w * scale, height: h * scale)
                                 .position(x: (x + w / 2) * scale, y: (y + h / 2) * scale)
                                 .allowsHitTesting(false)
+                            }
+
+                            if state.regions.isEmpty && !state.isPeekingOriginal {
+                                Text("拖框手动打码 · 或点下方「✨ 智能码」一键全灭")
+                                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                                    .foregroundColor(NiuMaTheme.inkSecondary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(NiuMaTheme.inkPrimary.opacity(0.10))
+                                    .clipShape(Capsule())
+                                    .allowsHitTesting(false)
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                                    .padding(.top, 12)
                             }
 
                             // Peek Original Ribbon
@@ -380,6 +394,7 @@ struct InteractiveCanvasView: View {
                     width: max(18, CGFloat(block.rect.width) * scale + 6),
                     height: max(14, CGFloat(block.rect.height) * scale + 4)
                 )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .position(
@@ -419,6 +434,7 @@ struct InteractiveCanvasView: View {
                     width: max(22, CGFloat(warning.block.rect.width) * scale + 6),
                     height: max(14, CGFloat(warning.block.rect.height) * scale + 4)
                 )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .position(

@@ -857,6 +857,7 @@ private struct CaptureOverlayView: View {
                 .padding(.vertical, 5.5)
                 .background(isActive ? NiuMaTheme.safeSemantic : Color.clear)
                 .clipShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
         }
         .buttonStyle(.plain)
     }

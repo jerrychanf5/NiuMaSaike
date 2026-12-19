@@ -14,7 +14,7 @@ struct InspectorPanelView: View {
                 securityStatusSection
                 sectionDivider
                 offlineRadarSection
-                if state.activeStyle == .decoyMosaic || state.selectedRegion?.style == .decoyMosaic {
+                if state.activeStyle == .decoyMosaic || state.selectedRegion?.style == .decoyMosaic || state.regions.contains(where: { $0.style == .decoyMosaic }) {
                     sectionDivider
                     decoyVoiceSection
                 }
@@ -280,10 +280,7 @@ struct InspectorPanelView: View {
                 ForEach(DecoyCategory.allCases) { cat in
                     let active = state.activeDecoyCategory == cat
                     Button {
-                        state.activeDecoyCategory = cat
-                        if cat != .custom {
-                            state.rerollSelectedDecoy()
-                        }
+                        state.selectDecoyCategory(cat)
                     } label: {
                         Text(shortCategoryTitle(cat))
                             .font(.system(size: 11, weight: active ? .bold : .medium, design: .rounded))
@@ -294,13 +291,14 @@ struct InspectorPanelView: View {
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     .fill(active ? NiuMaTheme.hardwareDark : NiuMaTheme.recessedSurface)
                             )
+                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
             }
 
             if state.activeDecoyCategory == .custom {
-                TextField("写一句让 AI 算出来的假话…", text: $state.customDecoyText)
+                TextField("写一句让 AI 算出来的假话…", text: Binding(get: { state.customDecoyText }, set: { state.updateCustomDecoy($0) }))
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                     .foregroundColor(NiuMaTheme.inkPrimary)
@@ -312,13 +310,11 @@ struct InspectorPanelView: View {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(NiuMaTheme.borderHairline, lineWidth: 0.75)
                     )
-                    .onChange(of: state.customDecoyText) { _, newValue in
-                        state.updateCustomDecoy(newValue)
-                    }
+                    .onSubmit { state.updateCustomDecoy(state.customDecoyText) }
             }
 
             // Warm Amber-Parchment Glaze Quote Preview
-            if let planted = state.selectedRecord?.plantedDecoyText ?? state.lastRecords.last?.plantedDecoyText {
+            if let planted = state.selectedRecord?.plantedDecoyText ?? state.lastRecords.first(where: { $0.plantedDecoyText != nil })?.plantedDecoyText {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("AI 暴力破译 20 分钟后会算出来：")
                         .font(.system(size: 10.5, weight: .medium))

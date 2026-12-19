@@ -32,7 +32,11 @@ struct MenuBarPopoverView: View {
             VStack(spacing: 7) {
                 Button {
                     // Launch seamless full-screen in-place overlay directly without flashing main window
-                    state.captureFromScreen()
+                    NSApp.keyWindow?.close()
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(120))
+                        state.captureFromScreen()
+                    }
                 } label: {
                     HStack {
                         NiuMaIcon(kind: .captureCrop, size: 15, primary: NiuMaTheme.elevatedSurface, accent: NiuMaTheme.alertButtonFill)
@@ -53,21 +57,6 @@ struct MenuBarPopoverView: View {
                     )
                 )
 
-                if !ScreenCaptureService.hasScreenRecordingPermission {
-                    Button {
-                        ScreenCaptureService.requestScreenRecordingPermission()
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                            NSWorkspace.shared.open(url)
-                        }
-                    } label: {
-                        Text("未开启屏幕录制权限 · 点此开启")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(NiuMaTheme.alertInk)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                    }
-                    .buttonStyle(.plain)
-                    .help("打开系统设置以开启屏幕录制权限")
-                }
 
                 quickRow(iconKind: .pasteBoard, accent: NiuMaTheme.primaryAccent, title: "粘贴剪贴板图片", shortcut: "") {
                     onOpenMainWindow()
@@ -98,6 +87,7 @@ struct MenuBarPopoverView: View {
                 }
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundColor(NiuMaTheme.inkSecondary)
+                .contentShape(Rectangle())
                 .buttonStyle(.plain)
             }
         }
@@ -133,6 +123,7 @@ struct MenuBarPopoverView: View {
             .padding(.vertical, 8)
             .background(NiuMaTheme.recessedSurface.opacity(0.8))
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
     }

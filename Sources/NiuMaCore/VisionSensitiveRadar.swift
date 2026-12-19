@@ -72,8 +72,9 @@ public enum VisionSensitiveRadar {
         let trimmed = text.precomposedStringWithCompatibilityMapping.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2 else { return nil }
 
-        // 1. Chinese Mainland mobile phone (11 digits starting with 1[3-9])
-        if matches(trimmed, pattern: #"(?i)(?<!\d)(?:(?:\+?86[\s\-]?)|(?:\(86\)[\s\-]?))?1[3-9]\d[\s\-\.]?\d{4}[\s\-\.]?\d{4}(?!\d)"#) {
+        // 1. Chinese Mainland mobile phone (11 digits starting with 1[3-9]) or labeled synthetic demo placeholder (000-0000-xxxx)
+        if matches(trimmed, pattern: #"(?i)(?<!\d)(?:(?:\+?86[\s\-]?)|(?:\(86\)[\s\-]?))?1[3-9]\d[\s\-\.]?\d{4}[\s\-\.]?\d{4}(?!\d)"#)
+            || matches(trimmed, pattern: #"(?:手机|联系电话|电话)[\s:：]+000[\s\-]0000[\s\-]\d{4}(?!\d)"#) {
             return .phone
         }
         // 2. Chinese ID Card (18 digits / trailing X)

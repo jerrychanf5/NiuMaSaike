@@ -16,6 +16,7 @@ final class AppState: ObservableObject {
     private var ocrTask: Task<Void, Never>?
     private var renderTask: Task<Void, Never>?
     private var customDecoyDebounceTask: Task<Void, Never>?
+    private var pendingAutoRedactOnOCRComplete: Bool = false
     private var renderGeneration: UInt64 = 0
     private var interactiveTransformSnapshot: [RedactionRegion]?
     // Source & rendered images
@@ -62,10 +63,17 @@ final class AppState: ObservableObject {
     var resizingOriginRect: PixelRect?
 
     // Session metrics & toast feedback
-    @Published var totalProtectedCount: Int = 0
+    @Published var totalProtectedCount: Int = 0 {
+        didSet {
+            UserDefaults.standard.set(totalProtectedCount, forKey: Self.protectedCountKey)
+        }
+    }
+    @Published var hasScreenRecordingPermission: Bool = ScreenCaptureService.hasScreenRecordingPermission
     @Published var toastMessage: String?
     @Published var toastIsError: Bool = false
     private var toastDismissTask: Task<Void, Never>?
+    private static let protectedCountKey = "com.niumasaike.totalProtectedCount"
+    nonisolated(unsafe) private var appActiveObserver: NSObjectProtocol?
 
     /// Closure wired by `NiuMaSaikeApp` to reliably open & focus the main studio window
     /// even when the app is resident only in the Menu Bar.
@@ -73,6 +81,12 @@ final class AppState: ObservableObject {
 
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
+
+    deinit {
+        if let observer = appActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
 
     var selectedRegion: RedactionRegion? {
         guard let id = selectedRegionID else { return nil }
@@ -106,6 +120,7 @@ final class AppState: ObservableObject {
         self.zoomScale = 1.0
         self.isPeekingOriginal = false
         self.hasUnsavedChanges = false; self.lastVerifiedExportClean = nil
+        pendingAutoRedactOnOCRComplete = false
         recomputeRedaction()
         // Automatically kick off 100% offline Apple Vision scan in background
         runOfflineOCRScan()
@@ -116,7 +131,7 @@ final class AppState: ObservableObject {
             showToast("样图生成失败", isError: true)
             return
         }
-        loadImage(demo, title: "模拟持仓与聊天样图")
+        ocrTask?.cancel(); renderTask?.cancel(); documentSessionID = UUID(); sourceImage = demo; sourceFilename = "模拟持仓与聊天样图"; regions = []; selectedRegionID = nil; undoStack = []; redoStack = []; detectedBlocks = []; relationalWarnings = []; hasUnsavedChanges = false; pendingAutoRedactOnOCRComplete = false; recomputeRedaction(); runOfflineOCRScan(autoPopulateDemoShowcase: true)
         showToast("样图已就位！离线雷达正在揪出敏感词")
     }
 
@@ -144,6 +159,7 @@ final class AppState: ObservableObject {
         self.zoomScale = 1.0
         self.isPeekingOriginal = false
         self.hasUnsavedChanges = false; self.lastVerifiedExportClean = nil
+        pendingAutoRedactOnOCRComplete = false
         recomputeRedaction()
         runOfflineOCRScan()
 
@@ -254,7 +270,12 @@ final class AppState: ObservableObject {
         if let id = selectedRegionID, let idx = regions.firstIndex(where: { $0.id == id }) {
             pushUndoSnapshot()
             regions[idx].style = style
+            hasUnsavedChanges = true
             recomputeRedaction()
+        } else if !regions.isEmpty { pushUndoSnapshot(); for i in regions.indices { regions[i].style = style }; hasUnsavedChanges = true; recomputeRedaction()
+        } else if !sensitiveUnredactedBlocks.isEmpty { redactAllSensitiveBlocks()
+        } else if isScanningOCR { pendingAutoRedactOnOCRComplete = true; showToast("正在离线识图，完成后自动按「\(style.displayName)」打码")
+        } else { showToast("请先在图片上按住鼠标拖动，框选要打码的位置")
         }
     }
 
@@ -269,9 +290,13 @@ final class AppState: ObservableObject {
         showToast("已将全部 \(regions.count) 处遮罩切换为「\(style.displayName)」")
     }
 
+    func selectDecoyCategory(_ category: DecoyCategory) { activeDecoyCategory = category; activeStyle = .decoyMosaic; if category != .custom { rerollSelectedDecoy() } else if !customDecoyText.isEmpty { updateCustomDecoy(customDecoyText) } }
+
     func rerollSelectedDecoy() {
+        activeStyle = .decoyMosaic
         if let id = selectedRegionID, let idx = regions.firstIndex(where: { $0.id == id }) {
             pushUndoSnapshot()
+            regions[idx].style = .decoyMosaic
             regions[idx].renderSeed = CSPRNG.randomUInt64()
             regions[idx].decoyCategory = activeDecoyCategory
             regions[idx].customDecoyText = activeDecoyCategory == .custom ? customDecoyText : nil
@@ -279,23 +304,32 @@ final class AppState: ObservableObject {
         } else if !regions.isEmpty {
             pushUndoSnapshot()
             for i in regions.indices {
+                regions[i].style = .decoyMosaic
                 regions[i].renderSeed = CSPRNG.randomUInt64()
                 regions[i].decoyCategory = activeDecoyCategory
                 regions[i].customDecoyText = activeDecoyCategory == .custom ? customDecoyText : nil
             }
             recomputeRedaction()
+        } else if !sensitiveUnredactedBlocks.isEmpty { redactAllSensitiveBlocks() } else { showToast("请先在图片上按住鼠标拖动，框选要打码的位置")
         }
     }
 
     func updateCustomDecoy(_ text: String) {
         customDecoyDebounceTask?.cancel(); customDecoyText = String(text.filter { ch in !ch.isNewline && !ch.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) }).prefix(80).description
         activeDecoyCategory = .custom
+        activeStyle = .decoyMosaic
         if let id = selectedRegionID, let idx = regions.firstIndex(where: { $0.id == id }) {
             regions[idx].decoyCategory = .custom
+            regions[idx].style = .decoyMosaic
             regions[idx].customDecoyText = customDecoyText; hasUnsavedChanges = true
             customDecoyDebounceTask = Task { try? await Task.sleep(for: .milliseconds(120)); if !Task.isCancelled { self.recomputeRedaction(preferAsync: true) } }
+        } else if !regions.isEmpty {
+            if regions.contains(where: { $0.decoyCategory != .custom }) { pushUndoSnapshot() }
+            for i in regions.indices { regions[i].style = .decoyMosaic; regions[i].decoyCategory = .custom; regions[i].customDecoyText = customDecoyText }; hasUnsavedChanges = true; customDecoyDebounceTask = Task { try? await Task.sleep(for: .milliseconds(120)); if !Task.isCancelled { self.recomputeRedaction(preferAsync: true) } }
         }
     }
+
+    func togglePeekOriginal() { if regions.isEmpty && !isPeekingOriginal { showToast("当前还没有打码遮罩，先点「智能码」或在图上拖框试试"); return }; isPeekingOriginal.toggle() }
 
     func deleteSelectedRegion() {
         guard let id = selectedRegionID else { return }
@@ -331,7 +365,7 @@ final class AppState: ObservableObject {
 
     // MARK: - Offline Apple Vision Radar
 
-    func runOfflineOCRScan() {
+    func runOfflineOCRScan(autoPopulateDemoShowcase: Bool = false) {
         guard let img = sourceImage else { return }
         isScanningOCR = true
         ocrTask?.cancel(); let sessionID = documentSessionID
@@ -341,7 +375,7 @@ final class AppState: ObservableObject {
                 await MainActor.run { guard !Task.isCancelled, self.documentSessionID == sessionID else { return }
                     self.detectedBlocks = blocks
                     self.isScanningOCR = false
-                    self.refreshRelationalWarnings()
+                    if autoPopulateDemoShowcase && self.regions.isEmpty { let targets = blocks.filter { [.phone, .address, .email, .bankCard].contains($0.sensitiveType) } + blocks.filter { $0.sensitiveType == .stockOrCode }.prefix(2); self.pushUndoSnapshot(); for block in targets { if let rect = self.clampRegionRect(block.rect) { self.regions.append(RedactionRegion(rect: rect, style: self.activeStyle, decoyCategory: self.activeDecoyCategory, customDecoyText: nil, renderSeed: CSPRNG.randomUInt64(), detectedTag: block.sensitiveType?.rawValue)) } }; self.selectedRegionID = nil; self.hasUnsavedChanges = false; self.recomputeRedaction(); self.showToast("试玩样图已预打码！直接点下方风格键、换句骚话或智能码体验") } else { self.refreshRelationalWarnings() }; if self.pendingAutoRedactOnOCRComplete && self.regions.isEmpty { self.pendingAutoRedactOnOCRComplete = false; if !self.sensitiveUnredactedBlocks.isEmpty { self.redactAllSensitiveBlocks() } }
                 }
             } catch {
                 await MainActor.run { guard !Task.isCancelled, self.documentSessionID == sessionID else { return }
@@ -374,7 +408,7 @@ final class AppState: ObservableObject {
                     detectedTag: block.sensitiveType?.rawValue
                 ) ) }
         }
-        selectedRegionID = regions.last?.id
+        selectedRegionID = nil
         hasUnsavedChanges = true
         recomputeRedaction()
         showToast("已一键灭掉 \(targets.count) 处敏感词，0 bit 残留")
@@ -395,7 +429,7 @@ final class AppState: ObservableObject {
                     detectedTag: "关联数值"
                 ) ) }
         }
-        selectedRegionID = regions.last?.id
+        selectedRegionID = nil
         hasUnsavedChanges = true
         recomputeRedaction()
         showToast("漏网数值已全部堵上，AI 没辙了")
@@ -504,18 +538,29 @@ final class AppState: ObservableObject {
         panel.allowedContentTypes = [.png, .jpeg]
         panel.nameFieldStringValue = "\(sourceFilename)_牛马安全打码.png"
         panel.title = "导出零源熵纯净图片（自动剥离全部元数据）"
+        let formatSelector = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 24), pullsDown: false)
+        formatSelector.addItems(withTitles: ["PNG（无损纯净）", "JPEG（更小体积·零元数据）"])
+        panel.accessoryView = formatSelector
         if panel.runModal() == .OK, let url = panel.url {
-            let ext = url.pathExtension.lowercased()
-            let format: CleanExportFormat = (ext == "jpg" || ext == "jpeg") ? .jpeg : .png
+            let requestedJPEG = formatSelector.indexOfSelectedItem == 1 || ["jpg", "jpeg"].contains(url.pathExtension.lowercased())
+            let format: CleanExportFormat = requestedJPEG ? .jpeg : .png
+            let desiredExtension = requestedJPEG ? "jpg" : "png"
+            let outputURL: URL = url.pathExtension.isEmpty || (requestedJPEG && !["jpg", "jpeg"].contains(url.pathExtension.lowercased())) || (!requestedJPEG && url.pathExtension.lowercased() != "png")
+                ? url.deletingPathExtension().appendingPathExtension(desiredExtension)
+                : url
             do {
-                try CleanImageExporter.writeCleanFile(image: img, to: url, format: format, stripMetadata: sideChannelConfig.stripAllMetadata)
-                let data = try Data(contentsOf: url); let verified = CleanImageExporter.verifyCleanImageData(data, format: format); lastVerifiedExportClean = verified; hasUnsavedChanges = false
+                try CleanImageExporter.writeCleanFile(image: img, to: outputURL, format: format, stripMetadata: sideChannelConfig.stripAllMetadata)
+                let data = try Data(contentsOf: outputURL); let verified = CleanImageExporter.verifyCleanImageData(data, format: format); lastVerifiedExportClean = verified; hasUnsavedChanges = false
                 totalProtectedCount += 1
-                showToast("已纯净导出至 \(url.lastPathComponent)")
+                showToast("已纯净导出至 \(outputURL.lastPathComponent)")
             } catch {
                 showToast("导出失败：\(error.localizedDescription)", isError: true)
             }
         }
+    }
+
+    func refreshPermissions() {
+        hasScreenRecordingPermission = ScreenCaptureService.hasScreenRecordingPermission
     }
 
     // MARK: - Toast Helper

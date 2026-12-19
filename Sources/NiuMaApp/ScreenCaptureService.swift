@@ -120,6 +120,14 @@ enum ScreenCaptureService {
     /// Reads an image from the macOS system clipboard (`NSPasteboard.general`).
     static func readImageFromClipboard() -> CGImage? {
         let pb = NSPasteboard.general
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+            let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "webp", "tiff", "tif", "bmp", "gif"]
+            for url in urls where imageExtensions.contains(url.pathExtension.lowercased()) && FileManager.default.fileExists(atPath: url.path) {
+                if let cg = try? SafeImageLoader.loadNormalizedCGImage(from: url, rejectSymlinks: true) {
+                    return cg
+                }
+            }
+        }
         if let pngData = pb.data(forType: .png), pngData.count <= 100_000_000,
            let cg = try? SafeImageLoader.loadNormalizedCGImage(from: pngData) {
             return cg
